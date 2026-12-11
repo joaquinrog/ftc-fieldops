@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions and ideas
+    url: https://github.com/joaquinrog/ftc-fieldops/discussions
+    about: Ask how to use FieldOps or share an idea before opening an issue.

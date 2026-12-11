@@ -1,0 +1,15 @@
+{
+  "ftclive": {
+    "enabled": false,
+    "base_url": "http://IP_DEL_SCORING_SERVER",
+    "event_code": "CODIGO_DEL_EVENTO",
+    "schedule": false
+  },
+  "nexus": {
+    "enabled": false,
+    "base_url": "https://ftc.nexus/api/v1",
+    "event_key": "EVENT_KEY_DE_NEXUS",
+    "key_file": "local_private/nexus.key",
+    "poll_seconds": 30
+  }
+}

@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, exe: "" }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, exe: "" }
+          - { os: macos-15, target: aarch64-apple-darwin, exe: "" }
+          - { os: windows-2025, target: x86_64-pc-windows-msvc, exe: ".exe" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Rust toolchain from rust-toolchain.toml
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal --component clippy
+          rustc --version
+      - name: cargo test
+        run: cargo test --locked
+      - name: cargo clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: cargo build --release
+        run: cargo build --release --locked
+      - name: Smoke test of the built binary
+        run: python tests/smoke_binary.py "target/release/fieldops${{ matrix.exe }}"
+      - name: API smoke test (POSIX permissions)
+        if: runner.os != 'Windows'
+        run: python tests/smoke.py
+      - name: Translations
+        run: python tests/test_i18n.py
+      - name: FTC Events tool
+        run: python -m tests.test_ftcevents

@@ -1,0 +1,29 @@
+{
+  "schedule": [
+    {
+      "description": "Qualification 1",
+      "matchNumber": 1,
+      "startTime": "2026-11-28T11:30:00",
+      "actualStartTime": "2026-11-28T11:32:00",
+      "scoreRedFinal": 101,
+      "teams": null
+    },
+    {
+      "description": "Qualification 2",
+      "matchNumber": 2,
+      "startTime": "2026-11-28T11:35:00",
+      "actualStartTime": null,
+      "teams": [
+        {"teamNumber": 900002, "station": "Red1"},
+        {"teamNumber": 900001, "station": "Blue1"}
+      ]
+    },
+    {
+      "description": "Qualification 3",
+      "matchNumber": 3,
+      "startTime": "2026-11-28T11:40:00",
+      "actualStartTime": null,
+      "teams": null
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "teamCountTotal": 2,
+  "teamCountPage": 2,
+  "pageCurrent": 1,
+  "pageTotal": 1,
+  "teams": [
+    {"teamNumber": 900002, "nameFull": "Equipo sintético Sur", "nameShort": "Sur", "city": "Ciudad Sur"},
+    {"teamNumber": 900001, "nameFull": "Equipo sintético Norte", "nameShort": "Norte", "city": "Ciudad Norte"}
+  ]
+}

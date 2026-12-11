@@ -1,0 +1,948 @@
+{
+  "schema_version": 2,
+  "mode": "DEMO",
+  "id": "evt_demo",
+  "name": "DEMO · Regional Demo",
+  "season": "2026-2027 BIOBUZZ",
+  "timezone": "America/Monterrey",
+  "revision": 41,
+  "external_revision": 7,
+  "server_time": "2026-11-28T17:02:11.120Z",
+  "checklists": {
+    "short": [
+      {
+        "id": "cables",
+        "label": "Cables, seguridad y sin enredos",
+        "detail": "Busca problemas obvios de seguridad, enredos o cables desconectados.",
+        "ref": "Field Operations Guide v26-27.1 p. 15, paso 5"
+      },
+      {
+        "id": "hubs",
+        "label": "LEDs Control y Expansion Hub",
+        "detail": "OK = verde fijo con parpadeos azules cada ~5 s (n.º de parpadeos = dirección del Hub, de fábrica 2), en Control Hub y Expansion Hub si existe. No listo: azul fijo, azul parpadeando o naranja parpadeando. N/A solo si no aplica.",
+        "ref": "Field Operations Guide v26-27.1 p. 15, paso 6; FTC Control System Troubleshooting Guide (2026-09-29) p. 70"
+      },
+      {
+        "id": "preload",
+        "label": "Precarga",
+        "detail": "Cuando aplica, confirmar que precargaron los scoring elements permitidos; N/A si el equipo no precarga.",
+        "ref": "Field Operations Guide v26-27.1 p. 15, paso 7"
+      },
+      {
+        "id": "ds",
+        "label": "DS Readiness",
+        "detail": "Botón INIT/Start verde con play blanco si: DS conectado al RC del mismo equipo, gamepad registrado, OpMode inicializado y timer de 30 s (solo autónomo).",
+        "ref": "Field Operations Guide v26-27.1 p. 16"
+      }
+    ],
+    "long": [
+      {
+        "id": "field_reset_session",
+        "label": "FIELD montado y reseteado",
+        "detail": "Completa los pasos A–E del Field Reset.",
+        "ref": "Field Reset Guide BIOBUZZ v26-27.1",
+        "children": [
+          {
+            "id": "a_flowers",
+            "label": "A · 4 POLLEN en cada FLOWER",
+            "detail": "Cuenta 4 POLLEN por FLOWER.",
+            "ref": "Field Reset Guide BIOBUZZ v26-27.1"
+          },
+          {
+            "id": "b_alliance",
+            "label": "B · 8 POLLEN en cada ALLIANCE AREA",
+            "detail": "Cuenta 8 POLLEN por ALLIANCE AREA.",
+            "ref": "Field Reset Guide BIOBUZZ v26-27.1"
+          },
+          {
+            "id": "c_gardens",
+            "label": "C · 4 POLLEN en cada GARDEN, cargados hacia la ALLIANCE AREA",
+            "detail": "Verifica la orientación hacia la ALLIANCE AREA.",
+            "ref": "Field Reset Guide BIOBUZZ v26-27.1"
+          },
+          {
+            "id": "d_nectar",
+            "label": "D · 5 NECTAR de su color en cada bandeja",
+            "detail": "Verifica el color y cuenta 5 NECTAR por bandeja.",
+            "ref": "Field Reset Guide BIOBUZZ v26-27.1"
+          },
+          {
+            "id": "e_hives",
+            "label": "E · HIVES inclinadas en reversa y 3 NECTAR en la CELL levantada",
+            "detail": "Verifica la inclinación y cuenta 3 NECTAR por CELL levantada.",
+            "ref": "Field Reset Guide BIOBUZZ v26-27.1"
+          }
+        ]
+      },
+      {
+        "id": "no_maintenance",
+        "label": "Sin mantenimiento pendiente",
+        "detail": "Revisa la calibración, la altura y el estado de los componentes.",
+        "ref": "Field Acceptance Checklist v26-27.3",
+        "children": [
+          {
+            "id": "hives_calibrated",
+            "label": "HIVES calibradas (Field Acceptance Checklist 2.2–2.7)",
+            "detail": null,
+            "ref": null
+          },
+          {
+            "id": "flowers_height",
+            "label": "FLOWERS a 21.5 ± 0.25 in del piso",
+            "detail": null,
+            "ref": null
+          },
+          {
+            "id": "no_damage",
+            "label": "Ningún componente dañado o flojo",
+            "detail": null,
+            "ref": null
+          }
+        ]
+      },
+      {
+        "id": "elements",
+        "label": "Scoring elements completos",
+        "detail": "Revisa la cantidad y ubicación de POLLEN y NECTAR.",
+        "ref": "Field Reset Guide BIOBUZZ v26-27.1",
+        "children": [
+          {
+            "id": "pollen_count",
+            "label": "POLLEN completo (FLOWERS, ALLIANCE AREAS, GARDENS)",
+            "detail": null,
+            "ref": null
+          },
+          {
+            "id": "nectar_count",
+            "label": "NECTAR: 5 por bandeja + 3 por HIVE",
+            "detail": null,
+            "ref": null
+          }
+        ]
+      },
+      {
+        "id": "apriltags",
+        "label": "AprilTags y elementos en posición",
+        "detail": "Verifica que los AprilTags estén colocados y los elementos en su posición.",
+        "ref": "Field Acceptance Checklist v26-27.3"
+      },
+      {
+        "id": "displays",
+        "label": "Displays y tablets de scoring conectados",
+        "detail": "Lo revisa el FTAA en el FIELD; el Scorekeeper se queda en su computadora.",
+        "ref": "Field Operations Guide v26-27.1"
+      },
+      {
+        "id": "ftaa_present",
+        "label": "FTAA asignado presente",
+        "detail": "Confirma la presencia del FTAA asignado al FIELD.",
+        "ref": "Field Operations Guide v26-27.1"
+      }
+    ],
+    "reset": [
+      {
+        "id": "a_flowers",
+        "label": "A · 4 POLLEN en cada FLOWER",
+        "detail": "Cuenta 4 POLLEN por FLOWER.",
+        "ref": "Field Reset Guide BIOBUZZ v26-27.1"
+      },
+      {
+        "id": "b_alliance",
+        "label": "B · 8 POLLEN en cada ALLIANCE AREA",
+        "detail": "Cuenta 8 POLLEN por ALLIANCE AREA.",
+        "ref": "Field Reset Guide BIOBUZZ v26-27.1"
+      },
+      {
+        "id": "c_gardens",
+        "label": "C · 4 POLLEN en cada GARDEN, cargados hacia la ALLIANCE AREA",
+        "detail": "Verifica la orientación hacia la ALLIANCE AREA.",
+        "ref": "Field Reset Guide BIOBUZZ v26-27.1"
+      },
+      {
+        "id": "d_nectar",
+        "label": "D · 5 NECTAR de su color en cada bandeja",
+        "detail": "Verifica el color y cuenta 5 NECTAR por bandeja.",
+        "ref": "Field Reset Guide BIOBUZZ v26-27.1"
+      },
+      {
+        "id": "e_hives",
+        "label": "E · HIVES inclinadas en reversa y 3 NECTAR en la CELL levantada",
+        "detail": "Verifica la inclinación y cuenta 3 NECTAR por CELL levantada.",
+        "ref": "Field Reset Guide BIOBUZZ v26-27.1"
+      }
+    ]
+  },
+  "fields": [
+    {
+      "id": "f1",
+      "name": "FIELD 1",
+      "owner": "FTA",
+      "return_requested": false,
+      "delegate": {
+        "id": "u_ana",
+        "name": "Ana",
+        "role": "FTAA",
+        "event": "evt_demo"
+      },
+      "banner": "FTA_OWNS",
+      "alliances": {
+        "red": "READY",
+        "blue": "PENDING"
+      },
+      "session_check": {
+        "items": [
+          {
+            "id": "field_reset_session",
+            "label": "FIELD montado y reseteado",
+            "state": "OK",
+            "children": [
+              {
+                "id": "a_flowers",
+                "label": "A · 4 POLLEN en cada FLOWER",
+                "state": "OK"
+              },
+              {
+                "id": "b_alliance",
+                "label": "B · 8 POLLEN en cada ALLIANCE AREA",
+                "state": "OK"
+              },
+              {
+                "id": "c_gardens",
+                "label": "C · 4 POLLEN en cada GARDEN, cargados hacia la ALLIANCE AREA",
+                "state": "OK"
+              },
+              {
+                "id": "d_nectar",
+                "label": "D · 5 NECTAR de su color en cada bandeja",
+                "state": "OK"
+              },
+              {
+                "id": "e_hives",
+                "label": "E · HIVES inclinadas en reversa y 3 NECTAR en la CELL levantada",
+                "state": "OK"
+              }
+            ]
+          },
+          {
+            "id": "no_maintenance",
+            "label": "Sin mantenimiento pendiente",
+            "state": "OK",
+            "children": [
+              {
+                "id": "hives_calibrated",
+                "label": "HIVES calibradas (Field Acceptance Checklist 2.2–2.7)",
+                "state": "OK"
+              },
+              {
+                "id": "flowers_height",
+                "label": "FLOWERS a 21.5 ± 0.25 in del piso",
+                "state": "OK"
+              },
+              {
+                "id": "no_damage",
+                "label": "Ningún componente dañado o flojo",
+                "state": "OK"
+              }
+            ]
+          },
+          {
+            "id": "elements",
+            "label": "Scoring elements completos",
+            "state": "OK",
+            "children": [
+              {
+                "id": "pollen_count",
+                "label": "POLLEN completo (FLOWERS, ALLIANCE AREAS, GARDENS)",
+                "state": "OK"
+              },
+              {
+                "id": "nectar_count",
+                "label": "NECTAR: 5 por bandeja + 3 por HIVE",
+                "state": "OK"
+              }
+            ]
+          },
+          {
+            "id": "apriltags",
+            "label": "AprilTags y elementos en posición",
+            "state": "OK"
+          },
+          {
+            "id": "displays",
+            "label": "Displays y tablets de scoring conectados",
+            "state": "OK"
+          },
+          {
+            "id": "ftaa_present",
+            "label": "FTAA asignado presente",
+            "state": "OK"
+          }
+        ],
+        "complete": true,
+        "done_by": "Ana",
+        "at": "2026-11-28T16:40:00.000Z"
+      },
+      "current": {
+        "id": "att_q12",
+        "label": "Q12",
+        "source": "FTC_LIVE",
+        "created_at": "2026-11-28T16:58:30.000Z",
+        "match_state": null,
+        "stations": [
+          {
+            "station": "RED 1",
+            "team": "23456",
+            "items": [
+              {
+                "id": "cables",
+                "label": "Cables, seguridad y sin enredos",
+                "state": "OK"
+              },
+              {
+                "id": "hubs",
+                "label": "LEDs Control y Expansion Hub",
+                "state": "OK"
+              },
+              {
+                "id": "preload",
+                "label": "Precarga",
+                "state": "NA"
+              },
+              {
+                "id": "ds",
+                "label": "DS Readiness",
+                "state": "OK"
+              }
+            ],
+            "status": "READY",
+            "first_pending": null,
+            "issue_since": null,
+            "alerts": [],
+            "notes": [],
+            "bypass": false,
+            "issue": null,
+            "not_arrived": false,
+            "not_arrived_since": null,
+            "move_to": null,
+            "swapped_from": null,
+            "history": [
+              {
+                "attempt": "a0",
+                "label": "P2",
+                "field": "FIELD 1",
+                "category": "CSA",
+                "text": "DS no ve al RC",
+                "at": "2026-11-27T21:00:00.000Z",
+                "closed": true,
+                "photos": []
+              }
+            ]
+          },
+          {
+            "station": "RED 2",
+            "team": "31415",
+            "items": [
+              {
+                "id": "cables",
+                "label": "Cables, seguridad y sin enredos",
+                "state": "OK"
+              },
+              {
+                "id": "hubs",
+                "label": "LEDs Control y Expansion Hub",
+                "state": "OK"
+              },
+              {
+                "id": "preload",
+                "label": "Precarga",
+                "state": "OK"
+              },
+              {
+                "id": "ds",
+                "label": "DS Readiness",
+                "state": "OK"
+              }
+            ],
+            "status": "READY",
+            "first_pending": null,
+            "issue_since": null,
+            "alerts": [
+              "FIRST_TIME"
+            ],
+            "notes": [],
+            "bypass": false,
+            "issue": null,
+            "not_arrived": false,
+            "not_arrived_since": null,
+            "move_to": null,
+            "swapped_from": null,
+            "history": []
+          },
+          {
+            "station": "BLUE 1",
+            "team": "27182",
+            "items": [
+              {
+                "id": "cables",
+                "label": "Cables, seguridad y sin enredos",
+                "state": "OK"
+              },
+              {
+                "id": "hubs",
+                "label": "LEDs Control y Expansion Hub",
+                "state": "PENDING"
+              },
+              {
+                "id": "preload",
+                "label": "Precarga",
+                "state": "PENDING"
+              },
+              {
+                "id": "ds",
+                "label": "DS Readiness",
+                "state": "PENDING"
+              }
+            ],
+            "status": "NOT_ARRIVED",
+            "first_pending": "LEDs Control y Expansion Hub",
+            "issue_since": null,
+            "alerts": [
+              "NOTE",
+              "NOT_ARRIVED_LONG"
+            ],
+            "notes": [
+              {
+                "at": "2026-11-28T15:10:00.000Z",
+                "text": "Q4: desconexión por cable USB del DS flojo"
+              }
+            ],
+            "bypass": false,
+            "issue": null,
+            "not_arrived": true,
+            "not_arrived_since": "2026-11-28T16:59:45.000Z",
+            "move_to": null,
+            "swapped_from": null,
+            "history": []
+          },
+          {
+            "station": "BLUE 2",
+            "team": "16180",
+            "items": [
+              {
+                "id": "cables",
+                "label": "Cables, seguridad y sin enredos",
+                "state": "OK"
+              },
+              {
+                "id": "hubs",
+                "label": "LEDs Control y Expansion Hub",
+                "state": "OK"
+              },
+              {
+                "id": "preload",
+                "label": "Precarga",
+                "state": "OK"
+              },
+              {
+                "id": "ds",
+                "label": "DS Readiness",
+                "state": "PENDING"
+              }
+            ],
+            "status": "ISSUE",
+            "first_pending": "DS Readiness",
+            "issue_since": "2026-11-28T16:59:20.000Z",
+            "alerts": [
+              "TRIAGE_LONG",
+              "UNINSPECTED"
+            ],
+            "notes": [],
+            "bypass": false,
+            "issue": {
+              "category": "CSA",
+              "text": "DS no ve al RC"
+            },
+            "not_arrived": false,
+            "not_arrived_since": null,
+            "move_to": null,
+            "swapped_from": null,
+            "history": []
+          }
+        ],
+        "field_reset": {
+          "items": [
+            {
+              "id": "a_flowers",
+              "label": "A · 4 POLLEN en cada FLOWER",
+              "state": "OK"
+            },
+            {
+              "id": "b_alliance",
+              "label": "B · 8 POLLEN en cada ALLIANCE AREA",
+              "state": "OK"
+            },
+            {
+              "id": "c_gardens",
+              "label": "C · 4 POLLEN en cada GARDEN, cargados hacia la ALLIANCE AREA",
+              "state": "OK"
+            },
+            {
+              "id": "d_nectar",
+              "label": "D · 5 NECTAR de su color en cada bandeja",
+              "state": "PENDING"
+            },
+            {
+              "id": "e_hives",
+              "label": "E · HIVES inclinadas en reversa y 3 NECTAR en la CELL levantada",
+              "state": "PENDING"
+            }
+          ],
+          "complete": false,
+          "done_by": null,
+          "at": null
+        },
+        "match_started_at": null,
+        "match_ended_at": null
+      },
+      "issues": [
+        {
+          "id": "iss_1",
+          "attempt": "att_q12",
+          "station": 3,
+          "team": "16180",
+          "nexus_ref": null,
+          "closed": false,
+          "assignee": null,
+          "observations": [
+            {
+              "actor": {
+                "id": "u_ana",
+                "name": "Ana",
+                "role": "FTAA",
+                "event": "evt_demo"
+              },
+              "at": "2026-11-28T16:59:20.000Z",
+              "source": "MANUAL",
+              "text": "DS no ve al RC"
+            }
+          ],
+          "category": "CSA",
+          "photos": [],
+          "priority": null
+        }
+      ],
+      "alerts": [
+        "OTHER_FIELD_IN_MATCH"
+      ],
+      "ftclive_loaded": {
+        "label": "Q12",
+        "teams": [
+          "23456",
+          "31415",
+          "27182",
+          "16180"
+        ]
+      },
+      "schedule": {
+        "state": "ON_TIME",
+        "delta_min": 0,
+        "scheduled_at": "2026-11-28T17:02:00.000Z",
+        "source": "NEXUS"
+      },
+      "metrics": {
+        "matches_today": 6,
+        "cycle_avg_s": 316.0,
+        "last_cycle_s": 300.0
+      },
+      "timeline": [
+        {
+          "actor": {
+            "id": "operator",
+            "name": "FTA",
+            "role": "FTA",
+            "event": null
+          },
+          "at": "2026-11-28T16:40:00.000Z",
+          "source": "MANUAL",
+          "text": "CONFIRM_FTA"
+        }
+      ]
+    },
+    {
+      "id": "f2",
+      "name": "FIELD 2",
+      "owner": "HEAD_REFEREE",
+      "return_requested": false,
+      "delegate": null,
+      "banner": "HR_OWNS",
+      "alliances": {
+        "red": "READY",
+        "blue": "READY"
+      },
+      "session_check": {
+        "items": [
+          {
+            "id": "field_reset_session",
+            "label": "FIELD montado y reseteado",
+            "state": "OK",
+            "children": [
+              {
+                "id": "a_flowers",
+                "label": "A · 4 POLLEN en cada FLOWER",
+                "state": "OK"
+              },
+              {
+                "id": "b_alliance",
+                "label": "B · 8 POLLEN en cada ALLIANCE AREA",
+                "state": "OK"
+              },
+              {
+                "id": "c_gardens",
+                "label": "C · 4 POLLEN en cada GARDEN, cargados hacia la ALLIANCE AREA",
+                "state": "OK"
+              },
+              {
+                "id": "d_nectar",
+                "label": "D · 5 NECTAR de su color en cada bandeja",
+                "state": "OK"
+              },
+              {
+                "id": "e_hives",
+                "label": "E · HIVES inclinadas en reversa y 3 NECTAR en la CELL levantada",
+                "state": "OK"
+              }
+            ]
+          },
+          {
+            "id": "no_maintenance",
+            "label": "Sin mantenimiento pendiente",
+            "state": "OK",
+            "children": [
+              {
+                "id": "hives_calibrated",
+                "label": "HIVES calibradas (Field Acceptance Checklist 2.2–2.7)",
+                "state": "OK"
+              },
+              {
+                "id": "flowers_height",
+                "label": "FLOWERS a 21.5 ± 0.25 in del piso",
+                "state": "OK"
+              },
+              {
+                "id": "no_damage",
+                "label": "Ningún componente dañado o flojo",
+                "state": "OK"
+              }
+            ]
+          },
+          {
+            "id": "elements",
+            "label": "Scoring elements completos",
+            "state": "OK",
+            "children": [
+              {
+                "id": "pollen_count",
+                "label": "POLLEN completo (FLOWERS, ALLIANCE AREAS, GARDENS)",
+                "state": "OK"
+              },
+              {
+                "id": "nectar_count",
+                "label": "NECTAR: 5 por bandeja + 3 por HIVE",
+                "state": "OK"
+              }
+            ]
+          },
+          {
+            "id": "apriltags",
+            "label": "AprilTags y elementos en posición",
+            "state": "OK"
+          },
+          {
+            "id": "displays",
+            "label": "Displays y tablets de scoring conectados",
+            "state": "OK"
+          },
+          {
+            "id": "ftaa_present",
+            "label": "FTAA asignado presente",
+            "state": "OK"
+          }
+        ],
+        "complete": true,
+        "done_by": "Luis",
+        "at": "2026-11-28T16:41:00.000Z"
+      },
+      "current": {
+        "id": "att_q11",
+        "label": "Q11",
+        "source": "MANUAL",
+        "created_at": "2026-11-28T16:55:00.000Z",
+        "match_state": "STARTED",
+        "stations": [
+          {
+            "station": "RED 1",
+            "team": "11111",
+            "items": [
+              {
+                "id": "cables",
+                "label": "Cables, seguridad y sin enredos",
+                "state": "OK"
+              },
+              {
+                "id": "hubs",
+                "label": "LEDs Control y Expansion Hub",
+                "state": "OK"
+              },
+              {
+                "id": "preload",
+                "label": "Precarga",
+                "state": "OK"
+              },
+              {
+                "id": "ds",
+                "label": "DS Readiness",
+                "state": "OK"
+              }
+            ],
+            "status": "READY",
+            "first_pending": null,
+            "issue_since": null,
+            "alerts": [],
+            "notes": [],
+            "bypass": false,
+            "issue": null,
+            "not_arrived": false,
+            "not_arrived_since": null,
+            "move_to": null,
+            "swapped_from": null,
+            "history": []
+          },
+          {
+            "station": "RED 2",
+            "team": "22222",
+            "items": [
+              {
+                "id": "cables",
+                "label": "Cables, seguridad y sin enredos",
+                "state": "OK"
+              },
+              {
+                "id": "hubs",
+                "label": "LEDs Control y Expansion Hub",
+                "state": "OK"
+              },
+              {
+                "id": "preload",
+                "label": "Precarga",
+                "state": "OK"
+              },
+              {
+                "id": "ds",
+                "label": "DS Readiness",
+                "state": "OK"
+              }
+            ],
+            "status": "READY",
+            "first_pending": null,
+            "issue_since": null,
+            "alerts": [],
+            "notes": [],
+            "bypass": false,
+            "issue": null,
+            "not_arrived": false,
+            "not_arrived_since": null,
+            "move_to": null,
+            "swapped_from": null,
+            "history": []
+          },
+          {
+            "station": "BLUE 1",
+            "team": null,
+            "items": [
+              {
+                "id": "cables",
+                "label": "Cables, seguridad y sin enredos",
+                "state": "PENDING"
+              },
+              {
+                "id": "hubs",
+                "label": "LEDs Control y Expansion Hub",
+                "state": "PENDING"
+              },
+              {
+                "id": "preload",
+                "label": "Precarga",
+                "state": "PENDING"
+              },
+              {
+                "id": "ds",
+                "label": "DS Readiness",
+                "state": "PENDING"
+              }
+            ],
+            "status": "NO_PARTICIPA",
+            "first_pending": null,
+            "issue_since": null,
+            "alerts": [],
+            "notes": [],
+            "bypass": false,
+            "issue": null,
+            "not_arrived": false,
+            "not_arrived_since": null,
+            "move_to": null,
+            "swapped_from": null,
+            "history": []
+          },
+          {
+            "station": "BLUE 2",
+            "team": "44444",
+            "items": [
+              {
+                "id": "cables",
+                "label": "Cables, seguridad y sin enredos",
+                "state": "OK"
+              },
+              {
+                "id": "hubs",
+                "label": "LEDs Control y Expansion Hub",
+                "state": "OK"
+              },
+              {
+                "id": "preload",
+                "label": "Precarga",
+                "state": "OK"
+              },
+              {
+                "id": "ds",
+                "label": "DS Readiness",
+                "state": "OK"
+              }
+            ],
+            "status": "READY",
+            "first_pending": null,
+            "issue_since": null,
+            "alerts": [],
+            "notes": [],
+            "bypass": false,
+            "issue": null,
+            "not_arrived": false,
+            "not_arrived_since": null,
+            "move_to": null,
+            "swapped_from": null,
+            "history": []
+          }
+        ],
+        "field_reset": {
+          "items": [
+            {
+              "id": "a_flowers",
+              "label": "A · 4 POLLEN en cada FLOWER",
+              "state": "OK"
+            },
+            {
+              "id": "b_alliance",
+              "label": "B · 8 POLLEN en cada ALLIANCE AREA",
+              "state": "OK"
+            },
+            {
+              "id": "c_gardens",
+              "label": "C · 4 POLLEN en cada GARDEN, cargados hacia la ALLIANCE AREA",
+              "state": "OK"
+            },
+            {
+              "id": "d_nectar",
+              "label": "D · 5 NECTAR de su color en cada bandeja",
+              "state": "OK"
+            },
+            {
+              "id": "e_hives",
+              "label": "E · HIVES inclinadas en reversa y 3 NECTAR en la CELL levantada",
+              "state": "OK"
+            }
+          ],
+          "complete": true,
+          "done_by": "Luis",
+          "at": "2026-11-28T16:54:50.000Z"
+        },
+        "match_started_at": "2026-11-28T17:00:10.000Z",
+        "match_ended_at": null
+      },
+      "issues": [],
+      "alerts": [],
+      "ftclive_loaded": null,
+      "schedule": {
+        "state": "DELAYED",
+        "delta_min": 4,
+        "scheduled_at": "2026-11-28T16:56:10.000Z",
+        "source": "NEXUS"
+      },
+      "metrics": {
+        "matches_today": 5,
+        "cycle_avg_s": 316.0,
+        "last_cycle_s": 300.0
+      },
+      "timeline": [
+        {
+          "actor": {
+            "id": "operator",
+            "name": "FTA",
+            "role": "FTA",
+            "event": null
+          },
+          "at": "2026-11-28T16:59:55.000Z",
+          "source": "MANUAL",
+          "text": "HANDOFF"
+        }
+      ]
+    }
+  ],
+  "external": {
+    "ftclive": {
+      "state": "OK",
+      "as_of": "2026-11-28T17:02:10.000Z",
+      "detail": null
+    },
+    "nexus": {
+      "state": "STALE",
+      "as_of": "2026-11-28T16:58:00.000Z",
+      "detail": "sin respuesta hace 4 min",
+      "now_queuing": "Q14",
+      "on_deck": [
+        "Q15"
+      ]
+    }
+  },
+  "scratch": [
+    {
+      "actor": {
+        "id": "operator",
+        "name": "FTA",
+        "role": "FTA",
+        "event": null
+      },
+      "at": "2026-11-28T15:10:00.000Z",
+      "source": "MANUAL",
+      "text": "Q4: desconexión por cable USB del DS flojo",
+      "team": "27182"
+    }
+  ],
+  "settings": {
+    "links": {
+      "scoring_url": "http://192.0.2.10/",
+      "nexus_url": "https://ftc.nexus/event/evt_demo"
+    },
+    "timer_mode": "PHASE",
+    "match_timing": {
+      "auto_s": 30,
+      "transition_s": 8,
+      "teleop_s": 120
+    },
+    "schedule_manual": {
+      "quals_start": "11:30",
+      "cycle_min": 5.0
+    },
+    "unassigned_field": 1
+  },
+  "pit_issues": [],
+  "teams": []
+}

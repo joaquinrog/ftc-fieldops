@@ -1,0 +1,109 @@
+name: Release
+
+# Push a tag like v0.1.0 (or v0.1.0-rc.1 for a prerelease). Every platform must build and pass the
+# smoke test on its unpacked package; only then is a DRAFT release created for a human to publish.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, exe: "" }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, exe: "" }
+          - { os: macos-15, target: aarch64-apple-darwin, exe: "" }
+          - { os: windows-2025, target: x86_64-pc-windows-msvc, exe: ".exe" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Rust toolchain from rust-toolchain.toml
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal
+      - name: Tag matches Cargo.toml version
+        run: |
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
+          tag="${GITHUB_REF_NAME#v}"
+          [ "${tag%%-*}" = "$version" ] || { echo "Tag $GITHUB_REF_NAME does not match Cargo.toml $version"; exit 1; }
+      - name: Test
+        run: cargo test --locked
+      - name: Build
+        run: cargo build --release --locked
+      - name: Package
+        run: |
+          name="fieldops-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          mkdir -p "dist/$name/tools"
+          cp "target/release/fieldops${{ matrix.exe }}" LICENSE README.md README.es.md THIRD_PARTY_LICENSES.md CHANGELOG.md "dist/$name/"
+          cp tools/event_setup.py tools/sources.example.json "dist/$name/tools/"
+          cd dist
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            7z a -tzip "$name.zip" "$name" >/dev/null
+          else
+            tar czf "$name.tar.gz" "$name"
+          fi
+          rm -rf "$name"
+          ls -l
+      - name: Smoke test of the unpacked package
+        run: |
+          mkdir -p unpack && cd unpack
+          for f in ../dist/*; do
+            case "$f" in *.zip) 7z x "$f" >/dev/null ;; *) tar xzf "$f" ;; esac
+          done
+          cd ..
+          python tests/smoke_binary.py unpack/*/fieldops${{ matrix.exe }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          cd dist
+          [ "$(ls | wc -l)" -eq 4 ] || { echo "Expected 4 packages"; ls; exit 1; }
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+      - name: Release notes from CHANGELOG.md
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="${version%%-*}" '$0 ~ "^## \\[" v "\\]" {on=1; next} /^## \[/ {on=0} on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || { echo "No CHANGELOG section for $version"; exit 1; }
+          printf '\n---\nVerify a download with `sha256sum -c SHA256SUMS --ignore-missing`.\n' >> notes.md
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pre=""
+          case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* --draft $pre --verify-tag \
+            --title "FTC FieldOps $GITHUB_REF_NAME" --notes-file notes.md

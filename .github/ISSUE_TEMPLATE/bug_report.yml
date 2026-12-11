@@ -1,0 +1,45 @@
+name: Bug report
+description: Something in FTC FieldOps does not work as expected.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. **Do not paste operator keys, QR links, Nexus keys, or real team data.**
+        For a security problem, use "Report a vulnerability" in the Security tab instead.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The release (for example v0.1.0) or the commit you built.
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Server platform
+      options: [Linux x86_64, Linux arm64, macOS arm64, Windows x86_64, Other]
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and browser
+      description: For example "iPhone 15, Safari" or "Android, Chrome".
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: "1. Role FTAA on /t\n2. …"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Server output
+      description: The lines the server printed around the problem, with keys removed.
+      render: text

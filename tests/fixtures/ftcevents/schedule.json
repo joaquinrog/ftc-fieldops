@@ -1,0 +1,23 @@
+{
+  "schedule": [
+    {
+      "description": "Qualification 2",
+      "tournamentLevel": "Qualification",
+      "matchNumber": 2,
+      "startTime": "2026-11-28T11:35:00",
+      "teams": null
+    },
+    {
+      "description": "Qualification 1",
+      "tournamentLevel": "Qualification",
+      "matchNumber": 1,
+      "startTime": "2026-11-28T11:30:00",
+      "teams": [
+        {"teamNumber": 900002, "station": "Blue1"},
+        {"teamNumber": 900003, "station": "Red2"},
+        {"teamNumber": 900001, "station": "Red1"},
+        {"teamNumber": 900004, "station": "Blue2"}
+      ]
+    }
+  ]
+}
