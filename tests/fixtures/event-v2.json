@@ -178,6 +178,7 @@
       "name": "FIELD 1",
       "owner": "FTA",
       "return_requested": false,
+      "hr_previous_match": false,
       "delegate": {
         "id": "u_ana",
         "name": "Ana",
@@ -573,6 +574,7 @@
       "name": "FIELD 2",
       "owner": "HEAD_REFEREE",
       "return_requested": false,
+      "hr_previous_match": false,
       "delegate": null,
       "banner": "HR_OWNS",
       "alliances": {

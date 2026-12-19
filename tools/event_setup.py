@@ -120,6 +120,7 @@ def main():
     if a.default_roles:
         specs += ["FTAA:*", "HR", "FIELD_SUPERVISOR", "CSA"] + [f"VIEWER:{f}" for f in fields]
     cards = []
+    ftaas = {}
     used = set()
     for spec in specs:
         parts = parse_person(spec, used)
@@ -139,9 +140,18 @@ def main():
                     sys.exit(f"No existe el FIELD {target!r}")
                 act("delegate", field=fid, actor=user["id"])
                 print(f"  {name} queda como FTAA de {target}")
+        if role == "FTAA":
+            ftaas[user["id"]] = name
         svg = call(f"/api/v1/qr/{user['id']}", raw=True)
         where = ("todos los FIELDs" if parts[2] == "*" else parts[2]) if len(parts) > 2 else ""
         cards.append((name, ROLE_LABEL[user["role"]], where, svg))
+
+    # Each FIELD has one FTAA: a later spec (like --default-roles FTAA:*) replaces an earlier one.
+    delegates = {(f.get("delegate") or {}).get("id") for f in call(f"/api/v1/event/{event}")["fields"]}
+    for uid, name in ftaas.items():
+        if uid not in delegates:
+            print(f"AVISO: {name} (FTAA) no tiene FIELD y no podrá hacer handoff. Cada FIELD tiene un solo FTAA. "
+                  f"Usa --person \"{name}:FTAA:FIELD 1\" o asígnalo en Personas y QR.")
 
     out = Path(a.dir) / "qr-cards.html"
     fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

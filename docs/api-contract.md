@@ -8,7 +8,7 @@ Code in English; UI copy in Spanish and English (`web/i18n.js`; FIRST terms stay
 | Role (JSON) | Who | Can do |
 |---|---|---|
 | `FTA` | operator | everything |
-| `FTAA` | FTA Assistant tablet | `check_item`, `session_check`, `station_issue`, `observe`, `resolve`, `ownership` (only if delegate of that FIELD, as today) |
+| `FTAA` | FTA Assistant tablet | `check_item`, `session_check`, `station_issue`, `observe`, `resolve`, `ownership` (only if delegate of that FIELD, as today; otherwise **403 "No estás asignado a este FIELD…"**) |
 | `HR` | Head Referee (new) | `ownership` with `action` ∈ {`RETURN_ACCEPTED`,`RETURN_DECLINED`} only |
 | `CSA` | as today | `observe` |
 | `VIEWER` | FIELD monitors | read only |
@@ -56,6 +56,7 @@ Everything marked *derived* is computed by the server at read time (`Event::view
     "id": "f1", "name": "FIELD 1",
     "owner": "UNKNOWN" | "FTA" | "HEAD_REFEREE",
     "return_requested": false,
+    "hr_previous_match": false,                            // derived; see 9.6
     "delegate": {"id":"…","name":"Ana","role":"FTAA"} | null,
     "banner": "UNKNOWN" | "FTA_OWNS" | "LISTO_PARA_HANDOFF" | "HR_OWNS" | "RETURN_REQ",   // derived
     "alliances": {"red": "READY" | "PENDING", "blue": "READY" | "PENDING"},             // derived
@@ -182,6 +183,8 @@ Event settings: `match_timing {auto_s:30, transition_s:8, teleop_s:120}` (Compet
 - `CYCLE_LONG`: time since current attempt `created_at` > 2 × `metrics.cycle_avg_s` (needs ≥ 3 cycles).
 - `HANDOFF_SLOW`: banner LISTO_PARA_HANDOFF for > 60 s.
 - `HR_LONG`: owner HEAD_REFEREE for > 6 min without ROBOTS_RELEASED.
+`hr_previous_match` (field view) is true when the HR owns the FIELD, a newer MATCH is current, and the handed-off MATCH is over (ended, FTC Live state COMMITTED/POSTED/ABORTED, or started at least `match_timing` auto + transition + teleop ago). Then `ownership HANDOFF` is accepted for the current MATCH without a TAKE_BACK, adds an OVERRIDE note to the timeline, and keeps `owner: HEAD_REFEREE`. While the handed-off MATCH is still in play, HANDOFF returns 409. Loading a MATCH never changes the owner.
+
 `ownership HANDOFF` returns **409 `{"error":"…","confirm":"OTHER_FIELD_IN_MATCH"}`** when `OTHER_FIELD_IN_MATCH` applies, unless `data.confirm == true` (confirmation, not interlock). Audited.
 
 ### 9.7 Schedule

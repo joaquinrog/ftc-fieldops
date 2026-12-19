@@ -2,6 +2,14 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/); while the version is 0.x, the API and data format may still change between minor versions.
 
+## [Unreleased]
+
+## [0.1.1] - 2026-12-19
+
+### Fixed
+- An FTAA created in People & QR had no FIELD: the tablet still showed FIELD 1 and let them check robots, and the handoff failed with "Your role can't do that". Now People & QR assigns FIELDs to an FTAA when creating it and in the people list, the tablet of an FTAA without a FIELD says so, the server answers "You are not assigned to this FIELD", and `event_setup.py` warns about an FTAA without a FIELD. The QR of a new person now opens right after "Create and show QR".
+- The FTAA can hand off the new MATCH when the Head Referee kept the FIELD after the previous one ended (no "robots released"). Before, the tablet hid "Handoff to HR" and the server answered 409, so the FTAA had to take the FIELD back first. The handoff is allowed only once the handed-off MATCH is over (ended, posted, committed or aborted in FTC Live, or started longer ago than a MATCH lasts); the timeline records an OVERRIDE note. The view adds `hr_previous_match`.
+
 ## [0.1.0] - 2026-12-11
 
 First public release. FTC FieldOps was used at two FIRST Tech Challenge regionals in Mexico before this release.
@@ -20,4 +28,6 @@ First public release. FTC FieldOps was used at two FIRST Tech Challenge regional
 ### Fixed
 - A COMMIT or POST from FTC Live that arrives after the next MATCH is loaded now updates the right MATCH; it was dropped before. A replay of the loaded MATCH starts over.
 
+[Unreleased]: https://github.com/joaquinrog/ftc-fieldops/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/joaquinrog/ftc-fieldops/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/joaquinrog/ftc-fieldops/releases/tag/v0.1.0

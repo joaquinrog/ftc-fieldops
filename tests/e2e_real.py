@@ -252,6 +252,59 @@ with tempfile.TemporaryDirectory() as folder:
             print("single FTAA on FIELD 2 swapped P3 RED 2 ->", team)
             one.get_by_text("FTC Live tenía 32222").first.wait_for(timeout=3000)
             print("station shows the fill-in (antes 32222)")
+
+            # Field lesson: an FTAA created in People & QR had no FIELD; the tablet let them check
+            # robots and the handoff failed with «Acción fuera de tu rol».
+            def delegate_of(field_id):
+                snap = call(f"/api/v1/event/{state['event']}", key=fta)
+                return (next(f for f in snap["fields"] if f["id"] == field_id)["delegate"] or {}).get("name")
+
+            state["rev"] = call(f"/api/v1/event/{state['event']}", key=fta)["revision"]
+            nico = act("user", name="Nico", role="FTAA")
+            mt = page(nico["key"], "/t", (390, 844), "ftaa-unassigned")
+            mt.get_by_text("No tienes FIELD asignado.").wait_for(timeout=3000)
+            assert mt.locator(".handoff-btn").count() == 0
+            mt.screenshot(path=str(SHOTS / "ftaa-unassigned.png"))
+            print("FTAA without a FIELD sees the notice, no handoff button")
+            ftav.reload()  # Nico came from the API; the FTA page loads the people list on sign-in
+            ftav.get_by_role("button", name="Personas y QR", exact=True).click()
+            row = ftav.locator(".utable tr", has_text="Nico")
+            row.get_by_text("sin FIELD: no puede hacer handoff").wait_for(timeout=3000)
+            row.locator(".field-assign button", has_text="FIELD 1").click()
+            for _ in range(30):
+                if delegate_of(f1) == "Nico":
+                    break
+                time.sleep(0.1)
+            assert delegate_of(f1) == "Nico", delegate_of(f1)
+            ftav.locator(".admin").screenshot(path=str(SHOTS / "people-field-assign.png"))
+            # The tablet polls: it leaves the notice for FIELD 1 (long checklist first, as on sign-in).
+            mt.get_by_text("No tienes FIELD asignado.").wait_for(state="detached", timeout=5000)
+            if mt.get_by_text("‹ Estaciones").count():
+                mt.get_by_text("‹ Estaciones").first.click()
+            mt.locator(".app-bar .title", has_text="FIELD 1").wait_for(timeout=3000)
+            mt.locator(".handoff-btn").click()
+            for _ in range(30):
+                snap = call(f"/api/v1/event/{state['event']}", key=fta)
+                if snap["fields"][0]["owner"] == "HEAD_REFEREE":
+                    break
+                time.sleep(0.1)
+            assert snap["fields"][0]["owner"] == "HEAD_REFEREE", snap["fields"][0]["owner"]
+            print("FTA assigned FIELD 1 to Nico in People & QR -> Nico's handoff works")
+
+            # Creating an FTAA in People & QR assigns the FIELDs picked there and opens its QR.
+            ftav.get_by_label("Nombre de la persona (opcional)").fill("Lu")
+            form = ftav.locator(".admin-form")
+            # Every FIELD has an FTAA: nothing is preselected and each button names who it replaces.
+            assert form.locator(".seg button.on", has_text="FIELD").count() == 0
+            form.locator(".seg button", has_text="FIELD 2 · reemplaza a FTAA").click()
+            form.get_by_role("button", name="Crear y ver QR").click()
+            ftav.locator(".qr-title", has_text="Lu").wait_for(timeout=5000)
+            for _ in range(30):
+                if delegate_of(f2) == "Lu":
+                    break
+                time.sleep(0.1)
+            assert delegate_of(f2) == "Lu" and delegate_of(f1) == "Nico", (delegate_of(f1), delegate_of(f2))
+            print("new FTAA Lu created with FIELD 2; its QR opens")
             browser.close()
 
         print("console/page errors:", errors or "none")

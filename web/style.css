@@ -554,6 +554,9 @@ input, textarea, select { font: inherit; color: var(--white); background: transp
 .utable td { padding: 12px 8px; border-bottom: 1px solid var(--rule); }
 .utable .role { color: var(--text-2); }
 .utable .acts-td { text-align: right; white-space: nowrap; }
+.utable .warn-text { color: var(--warn); }
+.utable .field-assign { display: flex; width: fit-content; margin-top: 8px; }
+.utable .field-assign button { margin-left: 0; border: 0; border-radius: 0; height: 44px; font-size: 15px; }
 .utable button {
   height: 48px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--rule-2);
   font-size: 15px; margin-left: 6px;

@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 pub type Failure = (u16, &'static str);
 pub const BAD: Failure = (400, "Datos inválidos");
 pub const DENIED: Failure = (403, "Acción fuera de tu rol");
+pub const NOT_DELEGATE: Failure = (403, "No estás asignado a este FIELD. Pide al FTA que te asigne en Personas y QR");
 pub const MISSING: Failure = (404, "Registro no encontrado");
 pub const CONFLICT: Failure = (409, "El estado cambió. Revisa la cancha y vuelve a intentar");
 pub const HANDOFF_CONFIRMATION: Failure = (409, "Otro FIELD sigue en MATCH. Confirma el handoff");
@@ -124,6 +125,9 @@ pub struct Field {
     ftclive_loaded: Option<LoadedMatch>,
     #[serde(default)]
     handoff_ready_at: Option<String>,
+    /// Attempt id of the last HANDOFF, while the HR owns the FIELD.
+    #[serde(default)]
+    handed_off: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, PartialEq)]
@@ -686,6 +690,12 @@ impl Default for MatchTiming {
     }
 }
 
+impl MatchTiming {
+    fn play_ms(&self) -> i64 {
+        i64::from(self.auto_s + self.transition_s + self.teleop_s) * 1000
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct ManualSchedule {
     quals_start: String,
@@ -860,6 +870,7 @@ impl Event {
             history_by_team,
             uninspected,
             now: utc_millis(&ctx.now),
+            play_ms: self.settings.match_timing.play_ms(),
             show_details: !matches!(role, Role::Hr | Role::Viewer | Role::FieldSupervisor),
             show_fta_tools: role == Role::Fta,
             active_fields,
@@ -1080,7 +1091,7 @@ impl Event {
                     id, name: text(p, "name", 100)?, owner: Owner::Unknown,
                     delegate: None, return_requested: false, attempts: vec![], issues: vec![], timeline: vec![],
                     session_check: SessionCheck::new(&self.checklists.long),
-                    ftclive_loaded: None, handoff_ready_at: None,
+                    ftclive_loaded: None, handoff_ready_at: None, handed_off: None,
                 });
                 json!({})
             }
@@ -1090,6 +1101,7 @@ impl Event {
                     && p["confirm"] != true && self.fields.iter().any(|field| {
                         field.id != field_id && field.attempts.last().is_some_and(Attempt::in_match)
                     });
+                let play_ms = self.settings.match_timing.play_ms();
                 let field = self.fields.iter_mut().find(|f| f.id == field_id).ok_or(MISSING)?;
                 let result = match kind {
                     "delegate" => {
@@ -1381,11 +1393,21 @@ impl Event {
                         }
                         match transition.as_str() {
                             "CONFIRM_FTA" if field.owner == Owner::Unknown => field.owner = Owner::Fta,
-                            "HANDOFF" if field.owner != Owner::HeadReferee && !field.attempts.is_empty() => {
+                            "HANDOFF" if (field.owner != Owner::HeadReferee || field.hr_holds_previous_match(utc_millis(at), play_ms))
+                                && !field.attempts.is_empty() => {
                                 if handoff_needs_confirmation {
                                     return Err(HANDOFF_CONFIRMATION);
                                 }
+                                if field.owner == Owner::HeadReferee {
+                                    let previous = field.attempts.iter()
+                                        .find(|attempt| Some(attempt.id.as_str()) == field.handed_off.as_deref())
+                                        .map_or("MATCH anterior", |attempt| attempt.label.as_str());
+                                    let text = format!("OVERRIDE: el HR seguía con el FIELD de {previous}; FIELD retomado para el handoff");
+                                    field.timeline.push(note(text));
+                                }
                                 field.owner = Owner::HeadReferee;
+                                field.return_requested = false;
+                                field.handed_off = field.attempts.last().map(|attempt| attempt.id.clone());
                             }
                             "REQUEST_RETURN" if field.owner == Owner::HeadReferee && !field.return_requested => field.return_requested = true,
                             "RETURN_ACCEPTED" if field.owner == Owner::HeadReferee && field.return_requested => field.owner = Owner::Fta,
@@ -1402,7 +1424,10 @@ impl Event {
                             "TAKE_BACK" if actor.role == Role::Hr => return Err(DENIED),
                             _ => return Err(CONFLICT),
                         }
-                        if field.owner == Owner::Fta { field.return_requested = false; }
+                        if field.owner == Owner::Fta {
+                            field.return_requested = false;
+                            field.handed_off = None;
+                        }
                         field.timeline.push(note(if transition == "TAKE_BACK" {
                             "OVERRIDE: FIELD recuperado sin esperar al HR".into()
                         } else {
@@ -1429,6 +1454,7 @@ struct ViewInfo<'a> {
     history_by_team: HashMap<&'a str, Vec<Value>>,
     uninspected: HashSet<&'a str>,
     now: Option<i64>,
+    play_ms: i64,
     show_details: bool,
     show_fta_tools: bool,
     active_fields: usize,
@@ -1446,6 +1472,8 @@ impl Field {
     fn require_fta_or_delegate(&self, actor: &Actor) -> Result<(), Failure> {
         if actor.role == Role::Fta || self.delegate.as_ref().is_some_and(|a| a.id == actor.id) {
             Ok(())
+        } else if actor.role == Role::Ftaa {
+            Err(NOT_DELEGATE)
         } else {
             Err(DENIED)
         }
@@ -1465,6 +1493,21 @@ impl Field {
         self.issues.iter().find(|issue| {
             !issue.closed && issue.attempt == attempt.id && issue.station == Some(index)
         })
+    }
+
+    /// The HR still holds the FIELD for a MATCH that is over (committed, posted, aborted, ended
+    /// by the HR, or started longer ago than the MATCH lasts) while another MATCH is loaded: the
+    /// HR skipped «robots released». The FTA side may then hand off the current MATCH directly.
+    /// While the handed-off MATCH is in play, the FIELD stays the HR's (FTC Live loads the next
+    /// MATCH seconds after a START). The time rule covers a COMMIT that never arrives.
+    fn hr_holds_previous_match(&self, now: Option<i64>, play_ms: i64) -> bool {
+        let (Some(handed), Some(current)) = (self.handed_off.as_deref(), self.attempts.last()) else { return false };
+        let played = |attempt: &Attempt| attempt.match_started_at.as_deref().and_then(utc_millis)
+            .zip(now).is_some_and(|(start, now)| now - start >= play_ms);
+        let over = |attempt: &Attempt| !attempt.in_match() || played(attempt)
+            || matches!(attempt.match_state, Some(MatchState::Committed | MatchState::Posted | MatchState::Aborted));
+        self.owner == Owner::HeadReferee && handed != current.id
+            && self.attempts.iter().find(|attempt| attempt.id == handed).is_none_or(over)
     }
 
     fn refresh_handoff(&mut self, at: &str) {
@@ -1521,6 +1564,7 @@ impl Field {
             "name": self.name,
             "owner": self.owner,
             "return_requested": self.return_requested,
+            "hr_previous_match": self.hr_holds_previous_match(info.now, info.play_ms),
             "delegate": self.delegate,
             "banner": banner,
             "alliances": {
@@ -2309,7 +2353,7 @@ mod tests {
                 "field":"f1","attempt":"m1","station":0,"flag":flag,"move_to":destination,
             }),
         );
-        assert_eq!(tag(&mut event, Role::Ftaa, "NOT_ARRIVED", None), Err(DENIED));
+        assert_eq!(tag(&mut event, Role::Ftaa, "NOT_ARRIVED", None), Err(NOT_DELEGATE));
         assert_eq!(tag(&mut event, Role::FieldSupervisor, "NOT_ARRIVED", None), Err(DENIED));
         apply(&mut event, Role::Fta, "station_issue", "issue", json!({
             "field":"f1","attempt":"m1","station":0,"category":"CSA","text":"Sin conexión",
@@ -2344,7 +2388,7 @@ mod tests {
         let photo = "0123456789abcdef0123456789abcdef";
         let add = json!({"field":"f1","issue":issue,"photo":photo});
         // Not this FIELD's FTAA yet.
-        assert_eq!(apply(&mut event, Role::Ftaa, "photo_add", "p0", add.clone()), Err(DENIED));
+        assert_eq!(apply(&mut event, Role::Ftaa, "photo_add", "p0", add.clone()), Err(NOT_DELEGATE));
         assert!(!event.photo_visible_to(photo, &ftaa));
         event.fields[0].delegate = Some(ftaa.clone());
         apply(&mut event, Role::Ftaa, "photo_add", "p1", add.clone()).unwrap();
@@ -2477,6 +2521,130 @@ mod tests {
     }
 
     #[test]
+    fn an_ftaa_must_be_assigned_to_the_field_to_hand_off() {
+        // Field lesson: an FTAA created in Admin had no FIELD; the tablet let them check robots
+        // and the handoff failed with «Acción fuera de tu rol».
+        let mut event = event_with_attempt();
+        let handoff = json!({"field":"f1","attempt":"m1","action":"HANDOFF"});
+        assert_eq!(apply(&mut event, Role::Ftaa, "ownership", "h1", handoff.clone()), Err(NOT_DELEGATE));
+        assert!(event.fields[0].owner != Owner::HeadReferee);
+        event.fields[0].delegate = Some(actor(Role::Ftaa));
+        apply(&mut event, Role::Ftaa, "ownership", "h2", handoff).unwrap();
+        assert!(event.fields[0].owner == Owner::HeadReferee);
+    }
+
+    #[test]
+    fn ftaa_hands_off_the_next_match_when_the_hr_kept_a_finished_one() {
+        // Field lesson: the HR skipped «robots released», the next MATCH was loaded and the FIELD
+        // stayed with the HR; the FTAA had to take it back before every handoff.
+        let mut event = event_with_attempt();
+        event.fields[0].delegate = Some(actor(Role::Ftaa));
+        let own = |event: &mut Event, role, id: &str, attempt: &str, action: &str| apply(event, role, "ownership", id,
+            json!({"field":"f1","attempt":attempt,"action":action}));
+        let next = |event: &mut Event, id: &str, label: &str| apply(event, Role::Fta, "attempt", id, json!({
+            "field":"f1", "label":label, "teams":["004","005","006","007"]
+        }));
+        let stale = |event: &Event| event.view(Role::Ftaa, &context(AT))["fields"][0]["hr_previous_match"].clone();
+        own(&mut event, Role::Ftaa, "h1", "m1", "HANDOFF").unwrap();
+        apply(&mut event, Role::Hr, "match_start", "s1", json!({"field":"f1"})).unwrap();
+        apply(&mut event, Role::Hr, "match_end", "e1", json!({"field":"f1"})).unwrap();
+        next(&mut event, "m2", "Q2").unwrap();
+        // The FIELD is still the HR's; the FTAA may hand off Q2 without taking it back first.
+        assert!(event.fields[0].owner == Owner::HeadReferee);
+        assert_eq!(stale(&event), json!(true));
+        own(&mut event, Role::Ftaa, "h2", "m2", "HANDOFF").unwrap();
+        assert!(event.fields[0].owner == Owner::HeadReferee);
+        assert_eq!(event.fields[0].handed_off.as_deref(), Some("m2"));
+        assert_eq!(stale(&event), json!(false));
+        let texts: Vec<_> = event.fields[0].timeline.iter().rev().take(2).map(|entry| entry.text.as_str()).collect();
+        assert_eq!(texts[0], "HANDOFF");
+        assert!(texts[1].starts_with("OVERRIDE") && texts[1].contains("Q1"), "{texts:?}");
+        // Handing off the same MATCH twice is still a conflict.
+        assert_eq!(own(&mut event, Role::Ftaa, "h3", "m2", "HANDOFF"), Err(CONFLICT));
+        own(&mut event, Role::Hr, "r1", "m2", "ROBOTS_RELEASED").unwrap();
+        assert!(event.fields[0].owner == Owner::Fta && event.fields[0].handed_off.is_none());
+    }
+
+    #[test]
+    fn ftc_live_post_of_the_handed_off_match_opens_the_next_handoff() {
+        // As at the event: START, the next MATCH loads at once, POSTED arrives for the older one.
+        let mut event = source_match_event();
+        event.fields[0].delegate = Some(actor(Role::Ftaa));
+        load_match(&mut event, "Q1", "70101");
+        let q1 = event.fields[0].attempts[0].id.clone();
+        apply(&mut event, Role::Ftaa, "ownership", "h1", json!({"field":"f1","attempt":q1,"action":"HANDOFF"})).unwrap();
+        set_match_state(&mut event, "Q1", "STARTED").unwrap();
+        load_match(&mut event, "Q2", "70105");
+        let q2 = event.fields[0].attempts[1].id.clone();
+        let play_ms = event.settings.match_timing.play_ms();
+        assert!(!event.fields[0].hr_holds_previous_match(utc_millis(AT), play_ms), "Q1 is in play");
+        set_match_state(&mut event, "Q1", "POSTED").unwrap();
+        assert!(event.fields[0].hr_holds_previous_match(utc_millis(AT), play_ms));
+        apply(&mut event, Role::Ftaa, "ownership", "h2", json!({"field":"f1","attempt":q2,"action":"HANDOFF"})).unwrap();
+        assert_eq!(event.fields[0].handed_off.as_deref(), Some(q2.as_str()));
+    }
+
+    #[test]
+    fn the_hr_keeps_the_field_while_the_handed_off_match_is_in_play() {
+        // FTC Live loads the next MATCH seconds after a START: that must not open a handoff.
+        let mut event = event_with_attempt();
+        event.fields[0].delegate = Some(actor(Role::Ftaa));
+        apply(&mut event, Role::Ftaa, "ownership", "h1", json!({"field":"f1","attempt":"m1","action":"HANDOFF"})).unwrap();
+        apply(&mut event, Role::Hr, "match_start", "s1", json!({"field":"f1"})).unwrap();
+        apply(&mut event, Role::Fta, "attempt", "m2", json!({
+            "field":"f1", "label":"Q2", "teams":["004","005","006","007"]
+        })).unwrap();
+        assert_eq!(event.view(Role::Ftaa, &context(AT))["fields"][0]["hr_previous_match"], json!(false));
+        assert_eq!(apply(&mut event, Role::Ftaa, "ownership", "h2",
+            json!({"field":"f1","attempt":"m2","action":"HANDOFF"})), Err(CONFLICT));
+        // The HR's release still works.
+        apply(&mut event, Role::Hr, "ownership", "r1", json!({"field":"f1","attempt":"m2","action":"ROBOTS_RELEASED"})).unwrap();
+        assert!(event.fields[0].owner == Owner::Fta);
+    }
+
+    #[test]
+    fn handoff_opens_once_the_handed_off_match_has_run_its_time() {
+        // No COMMIT from FTC Live and no «Fin de MATCH» from the HR: the MATCH is over once it
+        // has run 30 + 8 + 120 s.
+        let mut event = event_with_attempt();
+        event.fields[0].delegate = Some(actor(Role::Ftaa));
+        apply(&mut event, Role::Ftaa, "ownership", "h1", json!({"field":"f1","attempt":"m1","action":"HANDOFF"})).unwrap();
+        apply(&mut event, Role::Hr, "match_start", "s1", json!({"field":"f1"})).unwrap();
+        apply(&mut event, Role::Fta, "attempt", "m2", json!({
+            "field":"f1", "label":"Q2", "teams":["004","005","006","007"]
+        })).unwrap();
+        let handoff = |event: &mut Event, id: &str, at: &str| {
+            let action = Action {
+                kind: "ownership".into(), event: Some(event.id.clone()), revision: Some(event.revision),
+                request_id: id.into(), data: json!({"field":"f1","attempt":"m2","action":"HANDOFF"}),
+            };
+            event.apply(&action, &actor(Role::Ftaa), at, id.into(), None)
+        };
+        let stale = |event: &Event, at: &str| event.view(Role::Ftaa, &context(at))["fields"][0]["hr_previous_match"].clone();
+        // AT + 157.5 s: still in play.
+        assert_eq!(stale(&event, "2026-11-28T00:02:18.000Z"), json!(false));
+        assert_eq!(handoff(&mut event, "h2", "2026-11-28T00:02:18.000Z"), Err(CONFLICT));
+        // AT + 158 s: over.
+        assert_eq!(stale(&event, "2026-11-28T00:02:18.500Z"), json!(true));
+        handoff(&mut event, "h3", "2026-11-28T00:02:18.500Z").unwrap();
+        assert_eq!(event.fields[0].handed_off.as_deref(), Some("m2"));
+    }
+
+    #[test]
+    fn a_handed_off_match_that_never_started_does_not_block_the_next_handoff() {
+        // FTC Live loaded another MATCH before the handed-off one started (a reorder or replay).
+        let mut event = event_with_attempt();
+        event.fields[0].delegate = Some(actor(Role::Ftaa));
+        apply(&mut event, Role::Ftaa, "ownership", "h1", json!({"field":"f1","attempt":"m1","action":"HANDOFF"})).unwrap();
+        apply(&mut event, Role::Fta, "attempt", "m2", json!({
+            "field":"f1", "label":"Q2", "teams":["004","005","006","007"]
+        })).unwrap();
+        apply(&mut event, Role::Ftaa, "ownership", "h2", json!({"field":"f1","attempt":"m2","action":"HANDOFF"})).unwrap();
+        let note = &event.fields[0].timeline.iter().rev().nth(1).unwrap().text;
+        assert_eq!(note, "OVERRIDE: el HR seguía con el FIELD de Q1; FIELD retomado para el handoff");
+    }
+
+    #[test]
     fn ftaa_swaps_a_team_only_in_practice_and_that_station_starts_over() {
         let mut event = event_with_attempt();
         event.fields[0].delegate = Some(actor(Role::Ftaa));
@@ -2516,7 +2684,7 @@ mod tests {
         // Not the delegate of this FIELD: denied.
         event.fields[0].delegate = None;
         let swap = json!({"field":"f1","attempt":"p1","teams":["001","098","003",null]});
-        assert_eq!(apply(&mut event, Role::Ftaa, "attempt_edit", "n", swap), Err(DENIED));
+        assert_eq!(apply(&mut event, Role::Ftaa, "attempt_edit", "n", swap), Err(NOT_DELEGATE));
     }
 
     #[test]
@@ -2809,7 +2977,7 @@ mod tests {
             "field":"f1","attempt":"m1","station":0,"item":"cables","state":"OK",
         })).unwrap();
         let edit = json!({"field":"f1","attempt":"m1","label":"Q2","teams":["009","002","003",null]});
-        assert_eq!(apply(&mut event, Role::Ftaa, "attempt_edit", "edit", edit.clone()), Err(DENIED));
+        assert_eq!(apply(&mut event, Role::Ftaa, "attempt_edit", "edit", edit.clone()), Err(NOT_DELEGATE));
         apply(&mut event, Role::Fta, "attempt_edit", "edit", edit).unwrap();
         let view = event.view(Role::Fta, &context(AT));
         let field = &view["fields"][0];
@@ -2891,7 +3059,7 @@ mod tests {
         assert_eq!(event.fields[0].attempts[0].stations[0].items.len(), 4);
         assert_eq!(event.fields[0].session_check.items.len(), 6);
         let field = json!({"field":"f1"});
-        assert_eq!(apply(&mut event, Role::Ftaa, "session_reset", "reset", field.clone()), Err(DENIED));
+        assert_eq!(apply(&mut event, Role::Ftaa, "session_reset", "reset", field.clone()), Err(NOT_DELEGATE));
         let delegate = actor(Role::Ftaa);
         event.fields[0].delegate = Some(delegate);
         apply(&mut event, Role::Ftaa, "session_reset", "reset", field).unwrap();

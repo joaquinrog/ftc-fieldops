@@ -214,6 +214,7 @@ const state = {
   confirmRevokeId: null,
   expandedEditLong: {},
   newUserRole: 'FTAA',
+  newUserFields: null,       // FIELD ids picked for a new FTAA; null = default
   newUserName: '',
   loginNotice: null,         // { name, roleLabel }
   checklistDraft: null,      // { short: [...], long: [...] }
@@ -610,7 +611,7 @@ async function sendAction(kind, data = {}, { global = false } = {}) {
       const u = await apiFetch('users');
       state.users = u.data;
       if (kind === 'user' && res.user) {
-        await loadQrForUser(res.user);
+        await loadQrForUser(res.user.id ?? res.user);
       }
     }
     await pollOnce(true);
@@ -1075,10 +1076,30 @@ function pastIssues(s, cur) {
   return (s?.history || []).filter(x => x.attempt !== cur?.id);
 }
 
+// FIELDs this tablet works on. An FTAA only gets the FIELDs the FTA assigned to it (the server
+// rejects handoff, Field Reset, flags and photos anywhere else); the FTA gets every FIELD.
 function ftaaFields() {
   const fields = state.snap?.fields || [];
-  const mine = fields.filter(f => f.delegate && f.delegate.id === state.user?.actor);
-  return mine.length ? mine : fields.slice(0, 1);
+  if (state.user?.role === 'FTA') return fields;
+  return fields.filter(f => f.delegate && f.delegate.id === state.user?.actor);
+}
+
+// FIELDs a new FTAA gets: the FTA's pick, else the FIELDs nobody has. Never takes a FIELD from
+// another FTAA unless the FTA taps it (each FIELD has one FTAA).
+function newFtaaFields() {
+  const fields = state.snap?.fields || [];
+  if (state.newUserFields) return state.newUserFields.filter(id => fields.some(f => f.id === id));
+  return fields.filter(f => !f.delegate).map(f => f.id);
+}
+
+// FIELD button label; names the FTAA a tap would replace (tablets have no hover).
+function fieldAssignLabel(f, userId) {
+  return f.delegate && f.delegate.id !== userId ? `${f.name} · ${t('replaces', { name: f.delegate.name })}` : f.name;
+}
+
+// FIELDs delegated to this person (People & QR).
+function delegatedFields(userId) {
+  return (state.snap?.fields || []).filter(f => f.delegate && f.delegate.id === userId);
 }
 
 function resolveFtaaField() {
@@ -1110,7 +1131,11 @@ function isPracticeLabel(label) {
 
 function renderTablet() {
   const f = resolveFtaaField();
-  if (!f) return h('div', { class: 'pad' }, languageToggle(), t('noAssignedField'));
+  if (!f) {
+    return h('div', { class: 'pad' }, languageToggle(),
+      h('div', { class: 'h2', text: t('noAssignedField') }),
+      h('p', { class: 'lead', text: t('noAssignedFieldHelp') }));
+  }
   const mustShowSession = f.session_check && !f.session_check.complete && !state.tabletSessionDismissed;
   if (state.tabletSessionMode || mustShowSession) return renderLongChecklistView(f, true);
   if (state.tabletStation) {
@@ -1246,7 +1271,8 @@ function renderTablet() {
         }),
         f.owner === 'HEAD_REFEREE' ? takeBackButton(f, 'linkbtn') : null,
         // Same transition as the FTA's «Handoff hecho»; never blocks (409 only asks to confirm).
-        cur && f.owner !== 'HEAD_REFEREE'
+        // hr_previous_match: the HR kept the FIELD from a finished MATCH; hand off this one directly.
+        cur && (f.owner !== 'HEAD_REFEREE' || f.hr_previous_match)
           ? h('button', {
               class: (f.banner === 'LISTO_PARA_HANDOFF' ? 'primary compact-flush' : 'linkbtn') + ' handoff-btn',
               type: 'button',
@@ -1960,7 +1986,10 @@ function renderFtaMain() {
       ownBtns.push(
         h('button', { type: 'button', text: t('requestField'), onClick: () => sendAction('ownership', { field: f.id, action: 'REQUEST_RETURN', attempt: cur?.id }) }),
         h('button', { type: 'button', text: t('robotsReleased'), class: 'main', onClick: () => sendAction('ownership', { field: f.id, action: 'ROBOTS_RELEASED', attempt: cur?.id }) }),
-        takeBackButton(f)
+        takeBackButton(f),
+        f.hr_previous_match
+          ? h('button', { type: 'button', text: t('handoffDone'), onClick: () => sendAction('ownership', { field: f.id, action: 'HANDOFF', attempt: cur?.id }) })
+          : null
       );
     } else {
       if (f.owner === 'UNKNOWN' || f.banner === 'UNKNOWN') {
@@ -2662,6 +2691,18 @@ function renderFtaAdmin() {
               onClick: () => { state.newUserRole = rId; render(); },
             })
           )),
+          state.newUserRole === 'FTAA' && (state.snap?.fields || []).length
+            ? h('div', { class: 'seg', 'aria-label': t('ftaaFieldsLabel') },
+                (state.snap?.fields || []).map(f => h('button', {
+                  class: newFtaaFields().includes(f.id) ? 'on' : '', type: 'button', text: fieldAssignLabel(f, null),
+                  onClick: () => {
+                    const set = new Set(newFtaaFields());
+                    if (set.has(f.id)) set.delete(f.id); else set.add(f.id);
+                    state.newUserFields = [...set];
+                    render();
+                  },
+                })))
+            : null,
           h('button', {
             class: 'primary compact-flush', type: 'button', text: t('createQr'),
             onClick: async () => {
@@ -2674,17 +2715,33 @@ function renderFtaAdmin() {
                 for (let n = 2; taken.has(name); n++) name = `${base} ${n}`;
               }
               state.newUserName = '';
-              await sendAction('user', { name, role: state.newUserRole });
+              const fields = state.newUserRole === 'FTAA' ? newFtaaFields() : [];
+              state.newUserFields = null;
+              const res = await sendAction('user', { name, role: state.newUserRole });
+              const id = res?.user?.id;
+              for (const field of id ? fields : []) await sendAction('delegate', { field, actor: id });
             },
           })
         ),
         h('table', { class: 'utable' },
           h('tbody', null, state.users.map(u => {
-            const fld = u.field ? (state.snap?.fields || []).find(x => x.id === u.field)?.name : null;
-            const roleTxt = roleLabel(u.role) + (fld ? ` · ${fld}` : '');
+            const mine = delegatedFields(u.id);
+            const roleTxt = roleLabel(u.role) + (mine.length ? ` · ${mine.map(f => f.name).join(', ')}` : '');
             return h('tr', null,
               h('td', { text: u.name }),
-              h('td', { class: 'role', text: roleTxt }),
+              h('td', { class: 'role' },
+                h('span', { text: roleTxt }),
+                u.role === 'FTAA' && !mine.length ? h('span', { class: 'warn-text', text: ` · ${t('noFieldYet')}` }) : null,
+                u.role === 'FTAA'
+                  ? h('div', { class: 'seg field-assign', 'aria-label': t('ftaaFieldsLabel') },
+                      (state.snap?.fields || []).map(f => {
+                        const on = f.delegate?.id === u.id;
+                        return h('button', {
+                          class: on ? 'on' : '', type: 'button', text: fieldAssignLabel(f, u.id),
+                          onClick: () => sendAction('delegate', { field: f.id, actor: on ? null : u.id }),
+                        });
+                      }))
+                  : null),
               h('td', { class: 'acts-td' },
                 h('button', { type: 'button', text: 'QR', onClick: () => loadQrForUser(u.id) }),
                 state.confirmRevokeId === u.id
