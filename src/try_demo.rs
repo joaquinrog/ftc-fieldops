@@ -34,13 +34,7 @@ struct TempData(PathBuf);
 impl TempData {
     fn new() -> io::Result<Self> {
         let path = std::env::temp_dir().canonicalize()?.join(format!("fieldops-try-{}", store::random()?));
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.create(&path)?;
+        store::create_private_dir(&path)?;
         Ok(Self(path))
     }
 }
