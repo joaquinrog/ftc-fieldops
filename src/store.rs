@@ -90,13 +90,13 @@ impl Store {
     pub fn open(dir: &Path, mode: &str) -> Result<Self, Box<dyn std::error::Error>> {
         create_private_dir(dir)?;
         if !is_private(&dir.metadata()?) {
-            return Err("El directorio de datos necesita permisos 0700".into());
+            return Err("The data directory needs 0700 permissions / El directorio de datos necesita permisos 0700".into());
         }
         let db = dir.join(format!("{mode}.sqlite3"));
         let conn = Connection::open(db)?;
         conn.busy_timeout(Duration::from_secs(2))?;
         let schema: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if schema > 1 { return Err("Versión de SQLite propia incompatible".into()); }
+        if schema > 1 { return Err("This database comes from a newer FieldOps / Esta base es de una versión más nueva de FieldOps".into()); }
         conn.execute_batch("
             BEGIN IMMEDIATE;
             CREATE TABLE IF NOT EXISTS metadata (mode TEXT NOT NULL UNIQUE);
@@ -113,7 +113,7 @@ impl Store {
         ")?;
         let stored_mode: Option<String> = conn.query_row("SELECT mode FROM metadata", [], |r| r.get(0)).optional()?;
         match stored_mode.as_deref() {
-            Some(existing) if existing != mode => return Err("El modo de la base no corresponde".into()),
+            Some(existing) if existing != mode => return Err("The database mode does not match / El modo de la base no corresponde".into()),
             None => { conn.execute("INSERT INTO metadata VALUES (?1)", [mode])?; }
             _ => {}
         }
@@ -128,24 +128,24 @@ impl Store {
             key
         };
         if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) || !is_private(&path.metadata()?) {
-            return Err("Clave del operador inválida o accesible a otros usuarios".into());
+            return Err("The operator key is invalid or other users can read it / Clave del operador inválida o accesible a otros usuarios".into());
         }
         let root = Actor { id: "operator".into(), name: "FTA".into(), role: Role::Fta, event: None };
         conn.execute("INSERT OR IGNORE INTO actors VALUES (?1, ?2, ?3)", params![root.id, hash(&key), serde_json::to_string(&root)?])?;
         let registered: String = conn.query_row("SELECT token FROM actors WHERE id='operator'", [], |r| r.get(0))?;
-        if registered != hash(&key) { return Err("La base y el archivo de clave no corresponden".into()); }
+        if registered != hash(&key) { return Err("The database and the key file do not match / La base y el archivo de clave no corresponden".into()); }
         Ok(Self { conn, mode: mode.to_uppercase(), dir: fs::canonicalize(dir)? })
     }
 
     pub fn backup_to(&self, destination: &Path) -> Result<(), Box<dyn std::error::Error>> {
-        let destination_text = destination.to_str().ok_or("Ruta de respaldo inválida")?;
+        let destination_text = destination.to_str().ok_or("Invalid backup path / Ruta de respaldo inválida")?;
         create_private_file(destination)?;
         let result = (|| {
             self.conn.execute("VACUUM INTO ?1", [destination_text])?;
             let backup = Connection::open_with_flags(destination, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             let integrity: String = backup.pragma_query_value(None, "integrity_check", |row| row.get(0))?;
             if integrity != "ok" {
-                return Err("Verificación de respaldo fallida".into());
+                return Err("Backup verification failed / Verificación de respaldo fallida".into());
             }
             Ok(())
         })();
@@ -211,7 +211,7 @@ impl Store {
         // Photos live outside SQLite: keep a copy in backups/photos/ so copying backups/
         // to a USB takes everything. A failure here never voids the database copy.
         if let Err(error) = self.mirror_photos(&dir.join("photos")) {
-            eprintln!("Copia de fotos del respaldo falló: {error}");
+            eprintln!("Copying the photos to the backup failed / Copia de fotos del respaldo falló: {error}");
         }
         Ok(destination)
     }
@@ -564,7 +564,7 @@ mod tests {
             }).await.unwrap();
         }
         drop(tx);
-        crate::consume_sources(rx, std::sync::Arc::clone(&store), external, std::sync::Arc::new(tokio::sync::watch::channel(0u64).0)).await;
+        crate::consume_sources(rx, std::sync::Arc::clone(&store), external, std::sync::Arc::new(tokio::sync::watch::channel(0u64).0), None).await;
         let event = store.lock().unwrap().event(id).unwrap();
         let view = serde_json::to_value(event).unwrap();
         // The repeated FIELD 2 load is not duplicated; the field-0 load goes to FIELD 1 (default).
@@ -595,7 +595,7 @@ mod tests {
             }).await.unwrap();
         }
         drop(tx);
-        crate::consume_sources(rx, std::sync::Arc::clone(&store), Default::default(), std::sync::Arc::new(tokio::sync::watch::channel(0u64).0)).await;
+        crate::consume_sources(rx, std::sync::Arc::clone(&store), Default::default(), std::sync::Arc::new(tokio::sync::watch::channel(0u64).0), None).await;
         let view = serde_json::to_value(store.lock().unwrap().event(id).unwrap()).unwrap();
         let labels: Vec<Vec<&str>> = (0..4).map(|i| view["fields"][i]["attempts"].as_array().unwrap()
             .iter().map(|a| a["label"].as_str().unwrap()).collect()).collect();
@@ -638,7 +638,7 @@ mod tests {
         ).unwrap();
         let ctx = crate::domain::ViewContext {
             mode: "DEMO".into(), external: json!({}), external_revision: 0, uninspected: vec![],
-            now: "2026-11-27T11:00:00.000Z".into(), schedule: vec![],
+            now: "2026-11-27T11:00:00.000Z".into(), schedule: vec![], ftclive_since: None,
         };
         let view = store.event("v1").unwrap().view(Role::Fta, &ctx);
         let fixture: Value = serde_json::from_str(include_str!("../tests/fixtures/event-v2.json")).unwrap();

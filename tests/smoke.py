@@ -309,6 +309,12 @@ with tempfile.TemporaryDirectory() as folder:
             assert sorted(pool.map(race, ["A", "B"])) == [200, 409]
         assert len(call(f"/api/v1/event/{other}", key=fta)["fields"]) == 1
         call(f"/api/v1/bundle/{event}", key=csa, expected=403)
+        # The pace of the cycle never leaves the FTA's screen.
+        for role_key in (csa, ftaa, hr, viewer, fs):
+            call(f"/api/v1/cycle/{event}", key=role_key, expected=403)
+        pace = call(f"/api/v1/cycle/{event}", key=fta)
+        assert [f["name"] for f in pace["fields"]] == [f["name"] for f in call(f"/api/v1/event/{event}", key=fta)["fields"]]
+        assert pace["rows"] == [] and pace["summary"]["cycles"] == 0
         assert call(f"/api/v1/bundle/{event}", key=fta)["mode"] == "DEMO"
         assert call(f"/api/v1/export/{event}", key=fta)["event"]["scratch"][0]["text"] == "Nota privada"
         call("/api/v1/backup", {}, key=fs, expected=403)

@@ -65,8 +65,8 @@ with tempfile.TemporaryDirectory() as folder:
         ana = next(u for u in call("/api/v1/users", key=fta) if u["name"] == "Ana")["id"]
         act("delegate", field=f1, actor=ana)
         act("ownership", field=f1, action="CONFIRM_FTA")
-        a1 = act("attempt", field=f1, label="Q12", teams=["23456", "31415", "27182", "16180"])["attempt"]
-        act("attempt", field=f2, label="Q11", teams=["11111", "22222", None, "44444"])
+        a1 = act("attempt", field=f1, label="Q12", teams=["70103", "70106", "70105", "70107"])["attempt"]
+        act("attempt", field=f2, label="Q11", teams=["70101", "70102", None, "70104"])
         for item in ["cables", "hubs", "preload", "ds"]:
             act("check_item", field=f1, attempt=a1, station=0, item=item, state="OK")
         act("station_flag", field=f1, attempt=a1, station=1, flag="NOT_ARRIVED")
@@ -77,7 +77,7 @@ with tempfile.TemporaryDirectory() as folder:
             browser = p.chromium.launch()
 
             def page(key, path, size, name):
-                ctx = browser.new_context(viewport={"width": size[0], "height": size[1]})
+                ctx = browser.new_context(locale="es-MX", viewport={"width": size[0], "height": size[1]})
                 pg = ctx.new_page()
                 pg.on("console", lambda m, n=name: m.type == "error" and errors.append(f"{n}: {m.text}"))
                 pg.on("pageerror", lambda e, n=name: errors.append(f"{n}: {e}"))
@@ -189,13 +189,13 @@ with tempfile.TemporaryDirectory() as folder:
 
             # FTA reports a team in the pits (with a photo); the FTAA sees it when the team plays.
             state["rev"] = call(f"/api/v1/event/{state['event']}", key=fta)["revision"]
-            act("attempt", field=f2, label="P5", teams=["77777", "22222", None, "44444"])
-            act("attempt", field=f2, label="P6", teams=["11111", "22222", None, "44444"])  # 77777 back to the pits
+            act("attempt", field=f2, label="P5", teams=["70108", "70102", None, "70104"])
+            act("attempt", field=f2, label="P6", teams=["70101", "70102", None, "70104"])  # 70108 back to the pits
             snap = call(f"/api/v1/event/{state['event']}", key=fta)
             playing = {s["team"] for f in snap["fields"] for s in (f.get("current") or {}).get("stations", []) if s["team"]}
             pit_team = next(t for t in snap["teams"] if t not in playing)
             ftav.get_by_role("button", name="⚠ Reportar robot").click()
-            ftav.get_by_label("Número de equipo").fill("99999")  # not in the event: nothing to pick
+            ftav.get_by_label("Número de equipo").fill("70124")  # not in the event: nothing to pick
             assert ftav.locator(".team-btn").count() == 0
             ftav.get_by_label("Número de equipo").fill("")
             ftav.locator(".team-btn", has_text=pit_team).first.click()
@@ -213,7 +213,7 @@ with tempfile.TemporaryDirectory() as folder:
                 ftav.wait_for_timeout(200)
             assert pit and pit[0]["team"] == pit_team and pit[0]["photos"], pit
             state["rev"] = call(f"/api/v1/event/{state['event']}", key=fta)["revision"]
-            act("attempt", field=f1, label="Q99", teams=[pit_team, "12121", "13131", "14141"])
+            act("attempt", field=f1, label="Q99", teams=[pit_team, "70109", "70110", "70111"])
             if tab.get_by_text("‹ Estaciones").count():
                 tab.get_by_text("‹ Estaciones").first.click()
             tab.locator(".chip.warn", has_text="1 ISSUE antes").first.wait_for(timeout=5000)
@@ -230,7 +230,7 @@ with tempfile.TemporaryDirectory() as folder:
             solo_id = next(u for u in call("/api/v1/users", key=fta) if u["name"] == "FTAA")["id"]
             act("delegate", field=f1, actor=solo_id)
             act("delegate", field=f2, actor=solo_id)
-            act("attempt", field=f2, label="P3", teams=["31111", "32222", "33333", "34444"])
+            act("attempt", field=f2, label="P3", teams=["70112", "70113", "70114", "70115"])
             one = page(solo, "/t", (390, 844), "ftaa-solo")
             if one.get_by_text("‹ Estaciones").count():
                 one.get_by_text("‹ Estaciones").first.click()
@@ -239,19 +239,19 @@ with tempfile.TemporaryDirectory() as folder:
             if one.get_by_text("‹ Estaciones").count():
                 one.get_by_text("‹ Estaciones").first.click()
             one.locator(".tile").nth(1).click()
-            one.get_by_role("button", name="Cambiar equipo (práctica) · 32222").click()
-            one.get_by_label("Número de equipo nuevo").fill("39999")
+            one.get_by_role("button", name="Cambiar equipo (práctica) · 70113").click()
+            one.get_by_label("Número de equipo nuevo").fill("70116")
             one.get_by_role("button", name="Cambiar", exact=True).click()
             for _ in range(30):
                 snap = call(f"/api/v1/event/{state['event']}", key=fta)
                 team = next(f for f in snap["fields"] if f["id"] == f2)["current"]["stations"][1]["team"]
-                if team == "39999":
+                if team == "70116":
                     break
                 time.sleep(0.1)
-            assert team == "39999", team
+            assert team == "70116", team
             print("single FTAA on FIELD 2 swapped P3 RED 2 ->", team)
-            one.get_by_text("FTC Live tenía 32222").first.wait_for(timeout=3000)
-            print("station shows the fill-in (antes 32222)")
+            one.get_by_text("FTC Live tenía 70113").first.wait_for(timeout=3000)
+            print("station shows the fill-in (antes 70113)")
 
             # Field lesson: an FTAA created in People & QR had no FIELD; the tablet let them check
             # robots and the handoff failed with «Acción fuera de tu rol».

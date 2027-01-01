@@ -16,9 +16,12 @@ PATTERNS = {
 }
 # UI-facing texts the patterns above do not catch; each must still appear verbatim in the code.
 EXTRA = {
+    "demo/src/lib.rs": ["No disponible en la demo web"],
     "src/sources/mod.rs": [
         "Esperando conexión con FTC Live.", "Esperando datos de Nexus.", "El runtime de Tokio no está disponible.",
         "La URL base debe usar HTTP(S) y no incluir credenciales, consulta ni fragmento.",
+        "No se pudo leer sources.json.", "sources.json está mal escrito en la línea {line}.",
+        "Falta «{field}» en sources.json.", "Un dato de esta fuente no es válido en sources.json.",
     ],
     "src/sources/ftclive.rs": ["Esperando mensajes de FTC Live."],
     "src/main.rs": [

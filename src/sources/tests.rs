@@ -69,13 +69,12 @@ fn ftc_config(addr: SocketAddr, key: Option<&FixtureFile>) -> SourcesConfig {
             event_code: "test-event".into(),
             key_file: key.map(|key| key.path.display().to_string()),
         }),
-        nexus: None,
+        ..Default::default()
     }
 }
 
 fn nexus_config(addr: SocketAddr, key: &FixtureFile) -> SourcesConfig {
     SourcesConfig {
-        ftclive: None,
         nexus: Some(NexusConfig {
             enabled: true,
             base_url: Some(format!("http://{addr}/api/v1/")),
@@ -83,6 +82,7 @@ fn nexus_config(addr: SocketAddr, key: &FixtureFile) -> SourcesConfig {
             key_file: key.path.display().to_string(),
             poll_seconds: Some(1),
         }),
+        ..Default::default()
     }
 }
 
@@ -169,7 +169,7 @@ async fn ftc_load_uses_one_get_and_transitions_use_only_websocket() {
                         {"matchNumber": 9, "field": 1, "matchName": "Q9",
                          "red1": 22, "red2": 23, "blue1": 24, "blue2": 25},
                         {"matchNumber": 9, "field": 2, "matchName": "Q9",
-                         "red1": 1001, "red2": "1002", "blue1": 2001, "blue2": "2002"}
+                         "red1": 70101, "red2": "70102", "blue1": 70103, "blue2": "70104"}
                     ]}))
                 },
             ),
@@ -182,11 +182,10 @@ async fn ftc_load_uses_one_get_and_transitions_use_only_websocket() {
             }),
         )
         .with_state(calls.clone());
-    let config: SourcesConfig = serde_json::from_value(json!({"ftclive": {
+    let config = parse_config(&json!({"ftclive": {
         "enabled": true, "base_url": format!("http://{}", listener.local_addr().unwrap()),
         "event_code": "test-event", "key_file": key.path
-    }}))
-    .unwrap();
+    }}).to_string());
     let (tx, mut rx) = mpsc::channel(8);
     let handle = spawn(config, tx);
     let stream = listener.accept().await.unwrap().0;
@@ -213,7 +212,7 @@ async fn ftc_load_uses_one_get_and_transitions_use_only_websocket() {
         SourceEvent::MatchLoad {
             field: Some(2),
             label: "Q9".into(),
-            teams: ["1001", "1002", "2001", "2002"].map(|team| Some(team.into()))
+            teams: ["70101", "70102", "70103", "70104"].map(|team| Some(team.into()))
         }
     );
     match_message(&mut ws, "MATCH_LOAD", 9).await;
@@ -222,7 +221,7 @@ async fn ftc_load_uses_one_get_and_transitions_use_only_websocket() {
         SourceEvent::MatchLoad {
             field: Some(2),
             label: "Q9".into(),
-            teams: ["1001", "1002", "2001", "2002"].map(|team| Some(team.into()))
+            teams: ["70101", "70102", "70103", "70104"].map(|team| Some(team.into()))
         }
     );
     const START_MS: i64 = 1_795_888_800_123;
@@ -270,11 +269,10 @@ async fn ftc_load_uses_one_get_and_transitions_use_only_websocket() {
 async fn ftc_schedule_waits_for_websocket_and_shares_match_load_budget() {
     let listener = listener().await;
     let key = FixtureFile::key("ftc-schedule");
-    let config: SourcesConfig = serde_json::from_value(json!({"ftclive": {
+    let config = parse_config(&json!({"ftclive": {
         "enabled": true, "base_url": format!("http://{}", listener.local_addr().unwrap()),
         "event_code": "test-event", "key_file": key.path, "schedule": true
-    }}))
-    .unwrap();
+    }}).to_string());
     let (tx, mut rx) = mpsc::channel(8);
     let handle = spawn(config, tx);
     let mut ws = connect_ws(&listener).await;
@@ -302,7 +300,7 @@ async fn ftc_schedule_waits_for_websocket_and_shares_match_load_budget() {
                 seen_load.fetch_add(1, Ordering::SeqCst);
                 axum::Json(json!({"matches": [{
                     "matchNumber": 9, "field": 2, "matchName": "Q9",
-                    "red1": 1001, "red2": 1002, "blue1": 2001, "blue2": 2002
+                    "red1": 70101, "red2": 70102, "blue1": 70103, "blue2": 70104
                 }]}))
             }),
         );
@@ -348,11 +346,10 @@ async fn ftc_schedule_waits_for_websocket_and_shares_match_load_budget() {
 #[tokio::test]
 async fn ftc_schedule_reports_missing_times_without_emitting_an_event() {
     let listener = listener().await;
-    let config: SourcesConfig = serde_json::from_value(json!({"ftclive": {
+    let config = parse_config(&json!({"ftclive": {
         "enabled": true, "base_url": format!("http://{}", listener.local_addr().unwrap()),
         "event_code": "test-event", "schedule": true
-    }}))
-    .unwrap();
+    }}).to_string());
     let (tx, mut rx) = mpsc::channel(8);
     let handle = spawn(config, tx);
     let mut ws = connect_ws(&listener).await;
@@ -411,7 +408,7 @@ async fn ftc_falls_back_on_the_next_load_without_retrying_the_first() {
             get(move || async move {
                 observed_number.fetch_add(1, Ordering::SeqCst);
                 axum::Json(json!({"matchNumber": 10, "field": 2, "matchName": "Q10",
-                             "red1": 1001, "red2": 1002, "blue1": 2001, "blue2": 2002}))
+                             "red1": 70101, "red2": 70102, "blue1": 70103, "blue2": 70104}))
             }),
         );
     tokio::spawn(serve(listener, app));
@@ -449,11 +446,11 @@ async fn ftc_rejects_unknown_slots_and_observes_the_five_minute_budget() {
                 let call = calls.fetch_add(1, Ordering::SeqCst);
                 let mut entry = json!({
                     "matchNumber": 9, "field": 2, "matchName": "Q9",
-                    "red1": 1001, "red2": null, "blue1": 2001
+                    "red1": 70101, "red2": null, "blue1": 70103
                 });
                 // Call 0 is the initial GET, call 1 the first MATCH_LOAD: both lack blue2.
                 if call > 1 {
-                    entry["blue2"] = json!(2002);
+                    entry["blue2"] = json!(70104);
                 }
                 axum::Json(json!({"matches": [entry]}))
             }),
@@ -470,7 +467,8 @@ async fn ftc_rejects_unknown_slots_and_observes_the_five_minute_budget() {
     ));
     assert!(handle.status()["ftclive"]["detail"].is_string());
 
-    for _ in 2..30 {
+    // Two more queries went to the times of Q9 and Q10 (this server has none).
+    for _ in 2..28 {
         match_message(&mut ws, "MATCH_LOAD", 9).await;
         assert_eq!(
             receive(&mut rx).await,
@@ -478,10 +476,10 @@ async fn ftc_rejects_unknown_slots_and_observes_the_five_minute_budget() {
                 field: Some(2),
                 label: "Q9".into(),
                 teams: [
-                    Some("1001".into()),
+                    Some("70101".into()),
                     None,
-                    Some("2001".into()),
-                    Some("2002".into())
+                    Some("70103".into()),
+                    Some("70104".into())
                 ]
             }
         );
@@ -492,7 +490,7 @@ async fn ftc_rejects_unknown_slots_and_observes_the_five_minute_budget() {
         receive(&mut rx).await,
         SourceEvent::MatchState { .. }
     ));
-    assert_eq!(calls.load(Ordering::SeqCst), 30);
+    assert_eq!(calls.load(Ordering::SeqCst), 28);
 }
 
 #[tokio::test]
@@ -547,7 +545,7 @@ async fn ftc_initial_load_failure_or_empty_list_keeps_the_session() {
                     }
                     (StatusCode::OK, axum::Json(json!({"matches": [{
                         "matchNumber": 3, "field": 2, "matchName": "Q3",
-                        "red1": 1001, "red2": 1002, "blue1": 2001, "blue2": 2002
+                        "red1": 70101, "red2": 70102, "blue1": 70103, "blue2": 70104
                     }]})))
                 }),
             )
@@ -564,13 +562,133 @@ async fn ftc_initial_load_failure_or_empty_list_keeps_the_session() {
             SourceEvent::MatchLoad {
                 field: Some(2),
                 label: "Q3".into(),
-                teams: ["1001", "1002", "2001", "2002"].map(|team| Some(team.into()))
+                teams: ["70101", "70102", "70103", "70104"].map(|team| Some(team.into()))
             }
         );
         state(&handle, "ftclive", "OK", Duration::from_secs(1)).await;
         assert_eq!(handle.status()["ftclive"]["detail"], Value::Null);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
+}
+
+/// FTC Live for a whole session: `/matches/active/` always lists `matches`; every WebSocket the
+/// app opens is handed to the test.
+async fn fake_ftc_live(
+    listener: TcpListener,
+    matches: Value,
+    sockets: mpsc::Sender<WebSocketStream<TcpStream>>,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let body = json!({ "matches": matches }).to_string();
+    loop {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut start = [0; 18];
+        if matches!(stream.peek(&mut start).await, Ok(18) if &start == b"GET /api/v2/stream") {
+            let socket = accept_async(stream).await.unwrap();
+            if sockets.send(socket).await.is_err() {
+                return;
+            }
+            continue;
+        }
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            request.push(stream.read_u8().await.unwrap());
+        }
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all((head + &body).as_bytes()).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn ftc_reconnect_with_a_match_in_play_and_the_next_loaded_keeps_both() {
+    use crate::{domain::Action, store::Store};
+
+    struct Folder(PathBuf);
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    // As at the event (2026-12-19 16:37): the connection drops with Q28 in play and Q29 loaded.
+    let folder = Folder(scratch_path("reconnect"));
+    let mut store = Store::open(&folder.0, "demo").unwrap();
+    let key = std::fs::read_to_string(folder.0.join("demo.operator-key")).unwrap();
+    let fta = store.actor(key.trim()).unwrap();
+    let mut requests = 0;
+    let mut act = |store: &mut Store, kind: &str, event: Option<&str>, revision: Option<u64>, data: Value| {
+        requests += 1;
+        let request_id = format!("request-{requests}");
+        let action = Action { kind: kind.into(), event: event.map(str::to_owned), revision, request_id, data };
+        store.action(&fta, key.trim(), action).unwrap()
+    };
+    let created = act(&mut store, "create", None, None, json!({
+        "name": "Demo", "season": "BIOBUZZ", "timezone": "America/Monterrey"
+    }));
+    let id = created["event"].as_str().unwrap().to_owned();
+    act(&mut store, "field", Some(&id), Some(0), json!({"name": "FIELD 1"}));
+
+    let entry = |number: u32| {
+        json!({
+            "matchName": format!("Q{number}"), "matchNumber": number, "field": 1,
+            "red": {"team1": 70077 + number, "team2": 70102}, "blue": {"team1": 70103, "team2": 70104}
+        })
+    };
+    let listener = listener().await;
+    let config = ftc_config(listener.local_addr().unwrap(), None);
+    let (sockets, mut connections) = mpsc::channel(2);
+    tokio::spawn(fake_ftc_live(listener, json!([entry(28), entry(29)]), sockets));
+    let store = Arc::new(std::sync::Mutex::new(store));
+    let (tx, rx) = mpsc::channel(8);
+    let _handle = spawn(config, tx);
+    let changes = Arc::new(tokio::sync::watch::channel(0u64).0);
+    tokio::spawn(crate::consume_sources(rx, store.clone(), Default::default(), changes, None));
+
+    let snapshot = || serde_json::to_value(store.lock().unwrap().event(&id).unwrap()).unwrap();
+    let until = async |what: &str, done: &dyn Fn(&Value) -> bool| {
+        for _ in 0..300 {
+            let event = snapshot();
+            if done(&event["fields"][0]["attempts"]) {
+                return event;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{what}: {:#}", snapshot()["fields"][0]["attempts"]);
+    };
+    let notice = |kind: &str, time: i64| {
+        json!({"updateType": kind, "updateTime": time,
+               "payload": {"number": 28, "field": 1, "shortName": "Q28"}})
+        .to_string()
+    };
+
+    // A laptop that joins late still gets both MATCHES, in order.
+    let mut ws = connections.recv().await.unwrap();
+    until("both MATCHES", &|a| a[0]["label"] == "Q28" && a[1]["label"] == "Q29").await;
+    ws_text(&mut ws, &notice("MATCH_START", 1_796_500_000_000)).await;
+    let event = until("Q28 in play", &|a| a[0]["match_state"] == "STARTED").await;
+    let field = &event["fields"][0];
+    act(&mut store.lock().unwrap(), "check_item", Some(&id), event["revision"].as_u64(), json!({
+        "field": field["id"], "attempt": field["attempts"][1]["id"], "station": 0, "item": "cables", "state": "OK"
+    }));
+    let before = snapshot()["fields"][0].clone();
+
+    drop(ws);
+    let mut ws = timeout(Duration::from_secs(4), connections.recv()).await.unwrap().unwrap();
+    // The list is read on connect; the START that follows proves it was already applied.
+    sleep(Duration::from_millis(200)).await;
+    assert_eq!(snapshot()["fields"][0], before, "the reconnect changed the FIELD");
+
+    // Q28 was aborted while offline: it starts again and ends normally.
+    ws_text(&mut ws, &notice("MATCH_START", 1_796_500_390_000)).await;
+    until("Q28 starts over", &|a| a[0]["match_started_at"].as_str() > before["attempts"][0]["match_started_at"].as_str()).await;
+    ws_text(&mut ws, &notice("MATCH_POST", 1_796_500_700_000)).await;
+    let event = until("Q28 posted", &|a| a[0]["match_state"] == "POSTED").await;
+    let attempts = event["fields"][0]["attempts"].as_array().unwrap();
+    assert_eq!(attempts.len(), 2);
+    assert_eq!(attempts[1], before["attempts"][1]);
 }
 
 #[tokio::test]
@@ -598,6 +716,22 @@ async fn ftc_reconnects_with_backoff() {
     assert!(failed_at.elapsed() >= Duration::from_millis(1600));
     ws_text(&mut second, "pong").await;
     state(&handle, "ftclive", "OK", Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn a_cut_starts_the_connection_time_over() {
+    let health = Health::default();
+    let hear = || health.observe(Duration::from_secs(30), "", None);
+    assert_eq!(health.connected_since(), None);
+    hear();
+    let first = health.connected_since().expect("connected");
+    sleep(Duration::from_millis(5)).await;
+    hear();
+    assert_eq!(health.connected_since(), Some(first), "more messages of the same connection");
+    health.set("ERROR", None);
+    assert_eq!(health.connected_since(), None);
+    hear();
+    assert!(health.connected_since() > Some(first));
 }
 
 #[tokio::test]
@@ -645,7 +779,7 @@ async fn nexus_reads_queue_and_inspection_then_times_out() {
             "/api/v1/event/test-event/inspection",
             get(|headers: axum::http::HeaderMap| async move {
                 assert!(headers["nexus-api-key"] == FIXTURE_KEY);
-                axum::Json(json!({"1001": {"inspected": false}, "2002": {"inspected": true}}))
+                axum::Json(json!({"70101": {"inspected": false}, "70104": {"inspected": true}}))
             }),
         )
         .with_state(mode.clone());
@@ -661,7 +795,7 @@ async fn nexus_reads_queue_and_inspection_then_times_out() {
     assert_eq!(
         receive(&mut rx).await,
         SourceEvent::Inspection {
-            uninspected: vec!["1001".into()]
+            uninspected: vec!["70101".into()]
         }
     );
     assert!(matches!(
@@ -839,7 +973,7 @@ async fn nexus_401_is_error_without_exposing_key() {
 }
 
 #[tokio::test]
-async fn missing_invalid_and_disabled_config_stay_off_without_network() {
+async fn missing_and_disabled_config_stay_off_without_network() {
     let listener = listener().await;
     let key = FixtureFile::key("disabled-key");
     let addr = listener.local_addr().unwrap();
@@ -847,12 +981,7 @@ async fn missing_invalid_and_disabled_config_stay_off_without_network() {
     config.ftclive.as_mut().unwrap().enabled = false;
     config.nexus = nexus_config(addr, &key).nexus;
     config.nexus.as_mut().unwrap().enabled = false;
-    let invalid = FixtureFile::new("invalid-config", "{");
-    for config in [
-        config,
-        load_config(&scratch_path("missing")),
-        load_config(&invalid.path),
-    ] {
+    for config in [config, load_config(&scratch_path("missing"))] {
         let (tx, _rx) = mpsc::channel(8);
         let handle = spawn(config, tx);
         for source in ["ftclive", "nexus"] {
@@ -867,4 +996,88 @@ async fn missing_invalid_and_disabled_config_stay_off_without_network() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn a_broken_config_says_what_is_wrong_without_showing_its_contents() {
+    let status = |contents: &str| {
+        let file = FixtureFile::new("broken-config", contents);
+        let (tx, _rx) = mpsc::channel(8);
+        spawn(load_config(&file.path), tx).status()
+    };
+    // A missing comma: neither source can start.
+    let broken = status(&format!("{{\n  \"ftclive\": {{\"enabled\": true}}\n  \"nexus\": \"{FIXTURE_KEY}\"\n}}"));
+    for source in ["ftclive", "nexus"] {
+        assert_eq!(broken[source]["state"], "ERROR", "{broken}");
+        assert_eq!(broken[source]["detail"], "sources.json está mal escrito en la línea 3.");
+    }
+    // One bad section does not turn the other one off.
+    let partial = status(
+        r#"{"ftclive": {"enabled": true, "base_url": "http://127.0.0.1:9", "event_code": "test"},
+            "nexus": {"enabled": true, "key_file": "x"}}"#,
+    );
+    assert_eq!(partial["ftclive"]["state"], "STALE");
+    assert_eq!(partial["nexus"]["state"], "ERROR");
+    assert_eq!(partial["nexus"]["detail"], "Falta «event_key» en sources.json.");
+    let wrong_type = status(&format!(r#"{{"nexus": {{"enabled": "{FIXTURE_KEY}", "event_key": "a", "key_file": "b"}}}}"#));
+    assert_eq!(wrong_type["ftclive"]["state"], "OFF");
+    assert_eq!(wrong_type["nexus"]["detail"], "Un dato de esta fuente no es válido en sources.json.");
+    let list = status("[]");
+    assert_eq!((&list["ftclive"]["state"], &list["nexus"]["state"]), (&"ERROR".into(), &"ERROR".into()));
+    assert!(!format!("{broken}{partial}{wrong_type}").contains(FIXTURE_KEY));
+}
+
+/// FTC Live with the numbered lookup: `matches/{n}/` answers with the time of Q1..Q40, as v8.1.0 does.
+async fn numbered_ftc_live(listener: TcpListener, asked: Arc<std::sync::Mutex<Vec<String>>>) {
+    let entry = |number: u32| {
+        json!({"matchName": format!("Q{number}"), "matchNumber": number, "field": 2,
+               "red": {"team1": 70101, "team2": 70102}, "blue": {"team1": 70103, "team2": 70104},
+               "finished": false, "matchState": "UNPLAYED", "time": 0})
+    };
+    let app = Router::new().route(
+        "/api/v1/events/test-event/matches/{segment}/",
+        get(move |axum::extract::Path(segment): axum::extract::Path<String>| async move {
+            asked.lock().unwrap().push(segment.clone());
+            match segment.parse::<u32>() {
+                Err(_) => (StatusCode::OK, axum::Json(json!({"matches": (1..=40).map(entry).collect::<Vec<_>>()}))),
+                Ok(number) if number <= 40 => (StatusCode::OK, axum::Json(json!({
+                    "matchBrief": entry(number), "startTime": -1, "resultPostedTime": -1,
+                    "scheduledTime": 1_798_651_200_000_i64 + i64::from(number) * 480_000,
+                }))),
+                Ok(_) => (StatusCode::NOT_FOUND, axum::Json(json!({}))),
+            }
+        }),
+    );
+    serve(listener, app).await;
+}
+
+#[tokio::test]
+async fn without_nexus_the_time_of_the_next_match_arrives_before_it_is_loaded() {
+    let listener = listener().await;
+    let (tx, mut rx) = mpsc::channel(256);
+    let _handle = spawn(ftc_config(listener.local_addr().unwrap(), None), tx);
+    let mut ws = connect_ws(&listener).await;
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    tokio::spawn(numbered_ftc_live(listener, asked.clone()));
+    // Skip the initial list: this test follows the notices.
+    sleep(Duration::from_millis(300)).await;
+    while rx.try_recv().is_ok() {}
+    asked.lock().unwrap().clear();
+
+    let mut next_schedule = async |ws: &mut WebSocketStream<TcpStream>, number: u32, wanted: &[&str]| {
+        match_message(ws, "MATCH_LOAD", number).await;
+        assert!(matches!(receive(&mut rx).await, SourceEvent::MatchLoad { .. }), "the MATCH goes first");
+        loop {
+            let SourceEvent::Schedule { matches, source } = receive(&mut rx).await else { panic!("expected a schedule") };
+            assert_eq!(source, "FTC_LIVE");
+            let known: Vec<_> = matches.iter().filter(|m| m.scheduled_ms.is_some()).map(|m| m.label.as_str()).collect();
+            if wanted.iter().all(|label| known.contains(label)) {
+                return matches.iter().find(|m| m.label == wanted[wanted.len() - 1]).unwrap().scheduled_ms;
+            }
+        }
+    };
+    // The first load needs its own time and the next one's; after that, one more query per load.
+    assert_eq!(next_schedule(&mut ws, 9, &["Q9", "Q10"]).await, Some(1_798_651_200_000 + 10 * 480_000));
+    assert_eq!(next_schedule(&mut ws, 10, &["Q9", "Q10", "Q11"]).await, Some(1_798_651_200_000 + 11 * 480_000));
+    assert_eq!(*asked.lock().unwrap(), ["active", "9", "10", "active", "11"]);
 }

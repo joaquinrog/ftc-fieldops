@@ -1,12 +1,12 @@
 use std::{
-    collections::{VecDeque, hash_map::RandomState},
+    collections::{HashSet, VecDeque, hash_map::RandomState},
     hash::BuildHasher,
     time::Duration,
 };
 
 use futures_util::{SinkExt, StreamExt};
 use reqwest::{
-    Client, StatusCode, Url, Version,
+    Client, RequestBuilder, StatusCode, Url, Version,
     header::{
         AUTHORIZATION, CONNECTION, HeaderValue, SEC_WEBSOCKET_ACCEPT, SEC_WEBSOCKET_KEY,
         SEC_WEBSOCKET_VERSION, UPGRADE,
@@ -30,8 +30,10 @@ use tokio_tungstenite::{
     },
 };
 
+use crate::domain::qualification_number;
+
 use super::{
-    FtcLiveConfig, Health, HttpFailure, REQUEST_TIMEOUT, ScheduledMatch, SourceEvent, base_url,
+    FtcLiveConfig, Health, HttpFailure, NexusTimes, REQUEST_TIMEOUT, ScheduledMatch, SourceEvent, base_url,
     endpoint, epoch_ms, get_json, http_client, read_key,
 };
 
@@ -39,6 +41,10 @@ const SILENCE: Duration = Duration::from_secs(30);
 const HEARTBEAT: Duration = Duration::from_secs(15);
 const RATE_WINDOW: Duration = Duration::from_secs(300);
 const MAX_REQUESTS: usize = 30;
+/// Queries of the window kept for MATCH_LOADs: a scheduled time never uses them.
+const KEPT_FOR_LOADS: usize = 10;
+/// With Nexus on, it gets this long to give the time before FTC Live is asked.
+const NEXUS_GRACE: Duration = Duration::from_secs(10);
 const SCHEDULE_INTERVAL: Duration = Duration::from_secs(600);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 const SILENCE_DETAIL: &str = "FTC Live lleva 30 segundos sin mensajes.";
@@ -56,6 +62,14 @@ struct Adapter {
     lookup_detail: Option<&'static str>,
     next_schedule: Option<Instant>,
     schedule_detail: Option<&'static str>,
+    nexus_times: NexusTimes,
+    /// Times this adapter knows, and whether they still have to be sent.
+    times: Vec<ScheduledMatch>,
+    times_changed: bool,
+    /// Qualification MATCHES whose time is still missing, and those already asked for.
+    wanted: VecDeque<u32>,
+    asked: HashSet<u32>,
+    lookup_from: Instant,
 }
 
 #[derive(Deserialize)]
@@ -128,10 +142,21 @@ impl Adapter {
             lookup_detail: None,
             next_schedule: config.schedule.then(Instant::now),
             schedule_detail: None,
+            nexus_times: NexusTimes::default(),
+            times: Vec::new(),
+            times_changed: false,
+            wanted: VecDeque::new(),
+            asked: HashSet::new(),
+            lookup_from: Instant::now(),
         })
     }
 
-    fn reserve_request(&mut self, now: Instant) -> Result<(), &'static str> {
+    fn with_nexus(mut self, times: NexusTimes) -> Self {
+        self.nexus_times = times;
+        self
+    }
+
+    fn free_requests(&mut self, now: Instant) -> usize {
         while self
             .requests
             .front()
@@ -139,19 +164,27 @@ impl Adapter {
         {
             self.requests.pop_front();
         }
-        if self.requests.len() >= MAX_REQUESTS {
+        MAX_REQUESTS.saturating_sub(self.requests.len())
+    }
+
+    fn reserve_request(&mut self, now: Instant) -> Result<(), &'static str> {
+        if self.free_requests(now) == 0 {
             return Err(RATE_DETAIL);
         }
         self.requests.push_back(now);
         Ok(())
     }
 
-    async fn rest_get(&self, url: Url) -> Result<Value, HttpFailure> {
-        let mut request = self.http.get(url);
-        if let Some(key) = &self.key {
-            request = request.header(AUTHORIZATION, key.clone());
+    fn request(&self, url: Url) -> RequestBuilder {
+        let request = self.http.get(url);
+        match &self.key {
+            Some(key) => request.header(AUTHORIZATION, key.clone()),
+            None => request,
         }
-        get_json(request).await
+    }
+
+    async fn rest_get(&self, url: Url) -> Result<Value, HttpFailure> {
+        get_json(self.request(url)).await
     }
 
     fn detail(&self) -> Option<&'static str> {
@@ -172,11 +205,92 @@ impl Adapter {
         let url = endpoint(&self.matches, &[""])?;
         self.reserve_request(now)?;
         let response = self.rest_get(url).await.map_err(|error| error.detail())?;
-        let matches = parse_schedule(&response)?;
-        Ok(SourceEvent::Schedule {
-            matches,
+        let mut matches = parse_schedule(&response)?;
+        self.times.retain(|known| matches.iter().all(|entry| entry.label != known.label));
+        matches.append(&mut self.times);
+        self.times = matches;
+        Ok(self.schedule_event())
+    }
+
+    fn schedule_event(&self) -> SourceEvent {
+        SourceEvent::Schedule {
+            matches: self.times.clone(),
             source: "FTC_LIVE".into(),
-        })
+        }
+    }
+
+    /// The cycle is measured against the plan, so a loaded Qualification MATCH needs its own time
+    /// and the next one's. FTC Live gives them one MATCH at a time.
+    fn want_times(&mut self, event: &SourceEvent, now: Instant) {
+        let labels: Vec<&str> = match event {
+            SourceEvent::MatchLoad { label, .. } => vec![label],
+            SourceEvent::MatchChoice { matches, .. } => {
+                matches.iter().rev().take(2).map(|(label, _)| label.as_str()).collect()
+            }
+            _ => return,
+        };
+        for number in labels.into_iter().filter_map(qualification_number) {
+            for number in [number, number + 1] {
+                let known = self.asked.contains(&number) || self.wanted.contains(&number)
+                    || self.times.iter().any(|entry| entry.scheduled_ms.is_some()
+                        && qualification_number(&entry.label) == Some(number));
+                if !known {
+                    self.wanted.push_back(number);
+                }
+            }
+        }
+        self.lookup_from = now + if self.nexus_times.expected { NEXUS_GRACE } else { Duration::ZERO };
+    }
+
+    /// Next MATCH to ask FTC Live about, with its query already counted.
+    fn next_lookup(&mut self, now: Instant) -> Option<u32> {
+        if now < self.lookup_from {
+            return None;
+        }
+        while let Some(number) = self.wanted.pop_front() {
+            if self.asked.contains(&number) || self.nexus_times.has(number) {
+                continue;
+            }
+            if self.free_requests(now) < KEPT_FOR_LOADS || self.reserve_request(now).is_err() {
+                self.wanted.clear();
+                return None;
+            }
+            self.asked.insert(number);
+            return Some(number);
+        }
+        None
+    }
+
+    fn start_lookup(&mut self, now: Instant) -> Option<(u32, JoinHandle<Result<Value, HttpFailure>>)> {
+        let number = self.next_lookup(now)?;
+        let url = endpoint(&self.matches, &[&number.to_string(), ""]).ok()?;
+        Some((number, tokio::spawn(get_json(self.request(url)))))
+    }
+
+    fn finish_lookup(&mut self, number: u32, result: Result<Value, HttpFailure>) {
+        match result {
+            Ok(response) => self.learn_time(number, &response),
+            // No such MATCH (the one after the last): do not ask again.
+            Err(HttpFailure::Status(status))
+                if status.is_client_error() && status != StatusCode::TOO_MANY_REQUESTS => {}
+            Err(_) => { self.asked.remove(&number); }
+        }
+    }
+
+    fn learn_time(&mut self, number: u32, response: &Value) {
+        self.asked.insert(number);
+        let entry = ["matchBrief", "match"].iter().find_map(|key| response.get(key)).unwrap_or(response);
+        let Some(label) = match_name(entry).filter(|name| qualification_number(name) == Some(number)) else { return };
+        let db = rusqlite::Connection::open_in_memory().ok();
+        let Some(ms) = scheduled_ms(response, db.as_ref()).or_else(|| scheduled_ms(entry, db.as_ref())) else { return };
+        self.times.retain(|known| known.label != label);
+        self.times.push(ScheduledMatch {
+            label: label.to_owned(),
+            scheduled_ms: Some(ms),
+            estimated_ms: None,
+            teams: Vec::new(),
+        });
+        self.times_changed = true;
     }
 
     async fn load_match(&mut self, update: MatchRef) -> Result<SourceEvent, &'static str> {
@@ -206,6 +320,9 @@ impl Adapter {
             }
             Err(error) => return Err(error.detail()),
         };
+        if !self.prefer_active && update.name().is_some_and(|name| qualification_number(name) == Some(number)) {
+            self.learn_time(number, &response);
+        }
         let entry = select_match(&response, &update, number, self.prefer_active)
             .ok_or("FTC Live no devolvió un MATCH que coincida con el aviso.")?;
         let teams = entry_teams(entry)
@@ -227,11 +344,7 @@ impl Adapter {
     fn initial_load(&mut self) -> Option<JoinHandle<Result<Value, HttpFailure>>> {
         let url = endpoint(&self.matches, &["active", ""]).ok()?;
         self.reserve_request(Instant::now()).ok()?;
-        let mut request = self.http.get(url);
-        if let Some(key) = &self.key {
-            request = request.header(AUTHORIZATION, key.clone());
-        }
-        Some(tokio::spawn(get_json(request)))
+        Some(tokio::spawn(get_json(self.request(url))))
     }
 
     async fn update(&mut self, text: &str) -> Option<SourceEvent> {
@@ -277,6 +390,7 @@ impl Adapter {
         let mut heard = false;
         // Runs beside the WebSocket so a slow REST answer never delays live messages.
         let mut initial = self.initial_load();
+        let mut lookup = None;
         let mut heartbeat = interval_at(Instant::now() + HEARTBEAT, HEARTBEAT);
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -290,9 +404,26 @@ impl Adapter {
             {
                 break;
             }
+            if std::mem::take(&mut self.times_changed) && tx.send(self.schedule_event()).await.is_err() {
+                break;
+            }
+            if lookup.is_none() {
+                lookup = self.start_lookup(Instant::now());
+            }
             let frame = tokio::select! {
                 frame = ws.next() => frame,
                 _ = sleep_until(self.next_schedule.unwrap_or_else(Instant::now)), if self.next_schedule.is_some() => continue,
+                _ = sleep_until(self.lookup_from), if lookup.is_none() && !self.wanted.is_empty() => continue,
+                (number, result) = async {
+                    match lookup.as_mut() {
+                        Some((number, handle)) => (*number, handle.await),
+                        None => std::future::pending().await,
+                    }
+                }, if lookup.is_some() => {
+                    lookup = None;
+                    self.finish_lookup(number, result.unwrap_or(Err(HttpFailure::Transport)));
+                    continue;
+                }
                 result = async {
                     match initial.as_mut() {
                         Some(handle) => handle.await,
@@ -307,6 +438,7 @@ impl Adapter {
                     };
                     let mut closed = false;
                     for event in loads {
+                        self.want_times(&event, Instant::now());
                         if tx.send(event).await.is_err() {
                             closed = true;
                             break;
@@ -338,15 +470,20 @@ impl Adapter {
                 if self.detail() != detail_before {
                     health.set("OK", self.detail());
                 }
-                if let Some(event) = event
-                    && tx.send(event).await.is_err()
-                {
-                    break;
+                if let Some(event) = event {
+                    self.want_times(&event, Instant::now());
+                    if tx.send(event).await.is_err() {
+                        break;
+                    }
                 }
             }
         }
         if let Some(handle) = initial {
             handle.abort();
+        }
+        if let Some((number, handle)) = lookup {
+            handle.abort();
+            self.asked.remove(&number);
         }
         heard
     }
@@ -445,20 +582,7 @@ fn parse_schedule(response: &Value) -> Result<Vec<ScheduledMatch>, &'static str>
                 .filter_map(|key| entry.get(key)?.as_str())
                 .map(str::trim)
                 .find(|label| !label.is_empty())?;
-            let scheduled_ms = [Some(entry), entry.get("times")]
-                .into_iter()
-                .flatten()
-                .flat_map(|entry| {
-                    [
-                        "scheduledStartTime",
-                        "scheduledTime",
-                        "scheduledStart",
-                        "scheduledStartMs",
-                    ]
-                    .into_iter()
-                    .filter_map(|key| entry.get(key))
-                })
-                .find_map(|value| schedule_time(value, db.as_ref()));
+            let scheduled_ms = scheduled_ms(entry, db.as_ref());
             has_time |= scheduled_ms.is_some();
             Some(ScheduledMatch {
                 label: label.to_owned(),
@@ -469,6 +593,24 @@ fn parse_schedule(response: &Value) -> Result<Vec<ScheduledMatch>, &'static str>
         })
         .collect();
     has_time.then_some(matches).ok_or(NO_SCHEDULE)
+}
+
+fn scheduled_ms(entry: &Value, db: Option<&rusqlite::Connection>) -> Option<i64> {
+    [Some(entry), entry.get("times")]
+        .into_iter()
+        .flatten()
+        .flat_map(|entry| {
+            [
+                "scheduledStartTime",
+                "scheduledTime",
+                "scheduledStart",
+                "scheduledStartMs",
+            ]
+            .into_iter()
+            .filter_map(|key| entry.get(key))
+        })
+        .find_map(|value| schedule_time(value, db))
+        .filter(|ms| *ms > 0)
 }
 
 fn schedule_time(value: &Value, db: Option<&rusqlite::Connection>) -> Option<i64> {
@@ -527,12 +669,15 @@ fn test_match_teams(entry: &Value) -> Option<[Option<String>; 4]> {
     Some([slot("red", "team1")?, slot("red", "team2")?, slot("blue", "team1")?, slot("blue", "team2")?])
 }
 
-/// One MatchLoad per entry of `/matches/active/`; unreadable entries are skipped.
+/// One event per entry of `/matches/active/`; unreadable entries are skipped. A FIELD with a MATCH
+/// in play or in review and the next one loaded has two entries. The loaded one is the last still
+/// unplayed, and goes first so the FIELD ends on it. With several unplayed (one was aborted or left
+/// for later) the list does not tell them apart, and the app gets them all.
 fn active_loads(response: &Value) -> Vec<SourceEvent> {
     let Some(entries) = response.get("matches").and_then(Value::as_array) else {
         return Vec::new();
     };
-    entries
+    let matches: Vec<_> = entries
         .iter()
         .filter_map(|entry| {
             let label = match_name(entry).map(str::to_owned).or_else(|| {
@@ -541,13 +686,35 @@ fn active_loads(response: &Value) -> Vec<SourceEvent> {
                     .and_then(unsigned)
                     .map(|number| format!("MATCH {number}"))
             })?;
-            Some(SourceEvent::MatchLoad {
-                field: match_field(entry),
-                label,
-                teams: entry_teams(entry)?,
-            })
+            let unplayed = entry.get("matchState").and_then(Value::as_str) == Some("UNPLAYED");
+            Some((match_field(entry), unplayed, label, entry_teams(entry)?))
         })
-        .collect()
+        .collect();
+    let mut events: Vec<_> = matches
+        .iter()
+        .enumerate()
+        .map(|(index, (field, unplayed, label, teams))| {
+            let (field, label, teams) = (*field, label.clone(), teams.clone());
+            // The final comes without a FIELD and may share any of them.
+            let in_play = matches.iter().enumerate().any(|(other, (other_field, other_unplayed, ..))| {
+                (*other_field == field || other_field.is_none() || field.is_none())
+                    && (*other_unplayed, other) > (*unplayed, index)
+            });
+            let unplayed: Vec<_> = matches.iter()
+                .filter(|(other_field, other_unplayed, ..)| *other_unplayed && *other_field == field)
+                .map(|(_, _, label, teams)| (label.clone(), teams.clone()))
+                .collect();
+            if in_play {
+                SourceEvent::MatchInPlay { field, label, teams }
+            } else if unplayed.len() > 1 {
+                SourceEvent::MatchChoice { field, matches: unplayed }
+            } else {
+                SourceEvent::MatchLoad { field, label, teams }
+            }
+        })
+        .collect();
+    events.sort_by_key(|event| matches!(event, SourceEvent::MatchInPlay { .. }));
+    events
 }
 
 fn match_field(entry: &Value) -> Option<u32> {
@@ -645,6 +812,38 @@ mod playoff_tests {
     }
 
     #[test]
+    fn the_active_list_tells_the_loaded_match_from_the_one_in_play() {
+        let entry = |number: u32, field: u32, state: &str| serde_json::json!({
+            "matchName":format!("Q{number}"),"matchNumber":number,"field":field,"matchState":state,
+            "red":{"team1":70101,"team2":70102},"blue":{"team1":70103,"team2":70104}});
+        let kinds = |entries: &[Value]| -> Vec<String> {
+            active_loads(&serde_json::json!({"matches": entries})).iter().map(|event| match event {
+                SourceEvent::MatchLoad { label, .. } => format!("load {label}"),
+                SourceEvent::MatchInPlay { label, .. } => format!("in play {label}"),
+                SourceEvent::MatchChoice { matches, .. } => format!("one of {}",
+                    matches.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>().join(" ")),
+                other => panic!("unexpected {other:?}"),
+            }).collect()
+        };
+        // One FIELD with Q28 in play and Q29 loaded after it (seen at the event, 2026-12-19).
+        // The loaded one goes first: the FIELD must end on it.
+        assert_eq!(kinds(&[entry(28, 1, "REVIEW"), entry(29, 1, "UNPLAYED")]), ["load Q29", "in play Q28"]);
+        // Both unplayed: Q28 was aborted, or left for later. The list does not say which one is loaded.
+        assert_eq!(kinds(&[entry(28, 1, "UNPLAYED"), entry(29, 1, "UNPLAYED")]), ["one of Q28 Q29", "in play Q28"]);
+        assert_eq!(kinds(&[entry(7, 1, "UNPLAYED"), entry(8, 2, "UNPLAYED")]), ["load Q7", "load Q8"]);
+        // A replay loaded while a later MATCH is in review, whatever the order of the list.
+        assert_eq!(kinds(&[entry(5, 1, "UNPLAYED"), entry(20, 1, "REVIEW")]), ["load Q5", "in play Q20"]);
+        // One MATCH per FIELD: each is what its FIELD has loaded.
+        assert_eq!(kinds(&[entry(8, 1, "REVIEW"), entry(9, 2, "UNPLAYED")]), ["load Q8", "load Q9"]);
+        assert_eq!(
+            kinds(&[entry(8, 1, "REVIEW"), entry(9, 2, "UNPLAYED"), entry(10, 1, "UNPLAYED")]),
+            ["load Q9", "load Q10", "in play Q8"],
+        );
+        // The final comes with field 0 and may be placed on the FIELD of the MATCH in review.
+        assert_eq!(kinds(&[entry(6, 1, "REVIEW"), entry(7, 0, "UNPLAYED")]), ["load Q7", "in play Q6"]);
+    }
+
+    #[test]
     fn negative_teams_outside_a_test_match_stay_unreadable() {
         let response = serde_json::json!({"matches":[{"matchName":"Q1","matchNumber":1,"field":1,
             "red":{"team1":-1,"team2":-2},"blue":{"team1":-3,"team2":-4}}]});
@@ -693,9 +892,11 @@ fn jittered(delay: Duration) -> Duration {
     Duration::from_millis(min + offset)
 }
 
-pub(super) async fn run(config: FtcLiveConfig, health: &Health, tx: &mpsc::Sender<SourceEvent>) {
+pub(super) async fn run(
+    config: FtcLiveConfig, nexus_times: NexusTimes, health: &Health, tx: &mpsc::Sender<SourceEvent>,
+) {
     let mut adapter = match tokio::task::spawn_blocking(move || Adapter::new(config)).await {
-        Ok(Ok(adapter)) => adapter,
+        Ok(Ok(adapter)) => adapter.with_nexus(nexus_times),
         Ok(Err(detail)) => return health.set("ERROR", Some(detail)),
         Err(_) => return health.set("ERROR", Some("No se pudo iniciar FTC Live.")),
     };
@@ -791,6 +992,60 @@ mod tests {
             Some(expected)
         );
         assert_eq!(calls.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn the_time_of_the_next_match_is_asked_only_when_missing_and_with_budget_to_spare() {
+        let adapter = |nexus: NexusTimes| Adapter::new(FtcLiveConfig {
+            enabled: true,
+            schedule: false,
+            base_url: "http://127.0.0.1:9".into(),
+            event_code: "test-event".into(),
+            key_file: None,
+        }).unwrap().with_nexus(nexus);
+        let load = |label: &str| SourceEvent::MatchLoad { field: Some(1), label: label.into(), teams: Default::default() };
+        let now = Instant::now();
+        let ask = |adapter: &mut Adapter, now: Instant| -> Vec<u32> {
+            std::iter::from_fn(|| adapter.next_lookup(now)).collect()
+        };
+
+        let mut alone = adapter(NexusTimes::default());
+        alone.want_times(&load("Q9"), now);
+        assert_eq!(ask(&mut alone, now), [9, 10]);
+        alone.want_times(&load("Q10"), now);
+        assert_eq!(ask(&mut alone, now), [11]);
+        for label in ["Q10", "P3", "M2", "T-1"] { alone.want_times(&load(label), now); }
+        assert_eq!(ask(&mut alone, now), [0u32; 0]);
+
+        // Nexus has the times: no extra queries, even if it answers a few seconds later.
+        let nexus = NexusTimes::expected();
+        let mut with_nexus = adapter(nexus.clone());
+        with_nexus.want_times(&load("Q9"), now);
+        assert_eq!(ask(&mut with_nexus, now), [0u32; 0], "gives Nexus time to answer");
+        let entry = |label: &str, scheduled_ms| ScheduledMatch { label: label.into(), scheduled_ms, estimated_ms: None, teams: vec![] };
+        nexus.set(&[entry("Qualification 9", Some(1)), entry("Q10", Some(2)), entry("Q11", None)]);
+        let later = now + Duration::from_secs(60);
+        assert_eq!(ask(&mut with_nexus, later), [0u32; 0]);
+        with_nexus.want_times(&load("Q10"), later);
+        assert_eq!(ask(&mut with_nexus, later + Duration::from_secs(60)), [11], "Nexus has no time for Q11");
+
+        // A busy or failing server is asked again with the next load; a MATCH it does not have, never.
+        for (status, again) in [(429, true), (500, true), (404, false)] {
+            let mut busy = adapter(NexusTimes::default());
+            busy.want_times(&load("Q9"), now);
+            assert_eq!(ask(&mut busy, now), [9, 10]);
+            busy.finish_lookup(10, Err(HttpFailure::Status(StatusCode::from_u16(status).unwrap())));
+            busy.want_times(&load("Q9"), now);
+            assert_eq!(ask(&mut busy, now), if again { vec![10] } else { vec![] }, "{status}");
+        }
+
+        // Ten queries are kept for the loads.
+        let mut busy = adapter(NexusTimes::default());
+        for _ in 0..20 { busy.reserve_request(now).unwrap(); }
+        busy.want_times(&load("Q9"), now);
+        assert_eq!(ask(&mut busy, now), [9]);
+        busy.want_times(&load("Q12"), now);
+        assert_eq!(ask(&mut busy, now), [0u32; 0]);
     }
 
     #[tokio::test]

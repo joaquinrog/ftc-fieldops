@@ -4,6 +4,7 @@ import argparse
 from contextlib import closing
 import json
 import os
+import re
 from pathlib import Path
 import socket
 import sqlite3
@@ -87,6 +88,10 @@ def exercise(binary, folder, stderr):
                 "data": data,
             })
 
+        for _ in range(2):
+            assert call("/api/v1/events", operator)["events"] == []
+            time.sleep(0.6)
+
         event = action(
             "create", name="Binary smoke", season="BIOBUZZ", timezone="America/Monterrey",
         )["event"]
@@ -125,6 +130,67 @@ def exercise(binary, folder, stderr):
     check_backup(output)
 
 
+def exercise_try(binary, folder, stderr):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    env = dict(os.environ, TMPDIR=str(folder), TMP=str(folder), TEMP=str(folder))
+    before = set(folder.iterdir())
+    output = folder / "try.stdout"
+    with output.open("wb") as stdout:
+        process = subprocess.Popen([str(binary), "try", str(port)], stdout=stdout, stderr=stderr, env=env)
+        try:
+            base = f"http://127.0.0.1:{port}"
+            opener = build_opener(ProxyHandler({}))
+            def get(route, key, status=200):
+                try:
+                    with opener.open(Request(base + "/api/v1/" + route, headers={
+                        "Authorization": f"Bearer {key}",
+                    }), timeout=3) as response:
+                        assert response.status == status
+                        return json.load(response)
+                except HTTPError as error:
+                    with error:
+                        assert error.code == status, (route, error.code, status)
+
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                assert process.poll() is None, "fieldops try exited before printing its links"
+                keys = re.findall(re.escape(base) + r"/#k=([0-9a-f]{64})", output.read_text(encoding="utf-8"))
+                if len(keys) == 5:
+                    break
+                time.sleep(0.05)
+            assert len(keys) == len(set(keys)) == 5
+            sessions = {}
+            for key in keys:
+                session = get("session", key)
+                assert session["mode"] == "DEMO" and session["simulated"]
+                sessions[session["role"]] = key
+            assert set(sessions) == {"FTA", "FTAA", "HR", "FIELD_SUPERVISOR", "VIEWER"}
+            key = sessions["FTA"]
+            events = get("events", key)["events"]
+            assert len(events) == 1
+            event = events[0]["id"]
+            get(f"cycle/{event}", sessions["FTAA"], 403)
+            deadline = time.monotonic() + 50
+            while time.monotonic() < deadline:
+                view = get(f"event/{event}", key)
+                current = view["fields"][0]["current"]
+                assert view["mode"] == "DEMO" and view["external"]["ftclive"]["state"] == "OK"
+                assert view["external"]["nexus"]["state"] == "OFF"
+                assert [s["team"] for s in current["stations"]] == ["70101", "70102", "70103", "70104"]
+                if current["match_state"] == "STARTED":
+                    break
+                time.sleep(0.5)
+            else:
+                raise AssertionError("Q1 never reached STARTED")
+        finally:
+            stop_server(process)
+    if sys.platform.startswith("linux") or sys.platform == "darwin":
+        assert process.returncode == 0, process.returncode
+        assert set(folder.iterdir()) == before | {output}, "fieldops try left data after SIGTERM"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -132,13 +198,14 @@ def main():
     with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryFile() as stderr:
         try:
             exercise(args.binary.resolve(), Path(folder).resolve(), stderr)
+            exercise_try(args.binary.resolve(), Path(folder).resolve(), stderr)
         except Exception as error:
             size = stderr.seek(0, 2)
             stderr.seek(max(0, size - 4096))
             tail = stderr.read().decode("utf-8", errors="replace").strip()
             print(f"FAIL: {error}\nServer stderr tail:\n{tail or '(empty)'}", file=sys.stderr)
             return 1
-    print("PASS: FieldOps binary workflow, HTTP backup and CLI backup")
+    print("PASS: empty demo, binary workflow, HTTP and CLI backups, try links, START and cleanup")
     return 0
 
 

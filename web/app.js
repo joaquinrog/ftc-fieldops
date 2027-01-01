@@ -206,7 +206,6 @@ const state = {
   expandedParents: {},       // { [key]: bool }
   detailSheet: null,         // { fieldId, stationIdx?, itemId, kind: 'short'|'reset'|'long', label, detail, ref, state }
   issueSheet: null,          // { fieldId, stationIdx, team, stationLabel, category, text, fieldDamageOnly }
-  moveSheet: null,           // { fieldId, stationIdx, team }
   noteSheet: null,           // { team, text }
   confirmModal: null,        // { fieldId, otherName, otherLabel, startedAt }
   editMatchModal: null,      // { fieldId, attemptId, label, teams: [4] }
@@ -220,6 +219,10 @@ const state = {
   checklistDraft: null,      // { short: [...], long: [...] }
   settingsDraft: null,
   backupInfo: null,
+
+  cycle: null,               // FTA only: answer of /api/v1/cycle with `at`, or null without data
+  cycleSounded: null,        // cycles whose alarm already sounded
+  cyclePart: {},             // { [fieldId]: 'Q8 START' } late part chosen to mark its reason
 };
 
 const appEl = document.getElementById('app');
@@ -359,9 +362,9 @@ function fmtMMSS(sec, padMin = true) {
 function fmtClockHHMM(isoTs, withSeconds = false) {
   if (!isoTs) return '';
   try {
-    // The event's timezone; before the first snapshot, the device's own.
+    // The event's timezone; the device's own before the first snapshot and in `fieldops try`.
     const opts = { hour: '2-digit', minute: '2-digit', hour12: false };
-    if (state.snap?.timezone) opts.timeZone = state.snap.timezone;
+    if (state.snap?.timezone && !state.user?.simulated) opts.timeZone = state.snap.timezone;
     if (withSeconds) opts.second = '2-digit';
     return new Intl.DateTimeFormat(languageLocale(), opts).format(new Date(isoTs));
   } catch {
@@ -655,7 +658,10 @@ async function loadQrForUser(uid) {
       headers: { Authorization: 'Bearer ' + state.key },
       signal: AbortSignal.timeout(4000),
     });
-    if (!res.ok) throw new Error(t('qrLoadStatus', { status: res.status }));
+    if (!res.ok) {
+      const body = state.user?.web_demo ? await res.json().catch(() => ({})) : {};
+      throw new Error(st(body.error) || t('qrLoadStatus', { status: res.status }));
+    }
     const blob = await res.blob();
     if (state.selectedQrUser?.blobUrl) URL.revokeObjectURL(state.selectedQrUser.blobUrl);
     state.selectedQrUser = { ...u, blobUrl: URL.createObjectURL(blob) };
@@ -696,6 +702,7 @@ async function pollOnceInner(force) {
     if (res.status === 200 && res.data) {
       state.snap = res.data;
       soundCheck();
+      pollCycle();
       // Keep marks that are still on their way to the server visible.
       for (const op of state.pendingOps) applyOptimistic(op.kind, op.data);
       state.lastSnapReceivedAt = Date.now();
@@ -710,6 +717,32 @@ async function pollOnceInner(force) {
     checkStale();
     return 0;
   }
+}
+
+// The pace of the cycle depends on the clock, so it has its own short poll. Only the FTA's
+// main screen asks for it: the server answers 403 to every other role.
+const CYCLE_POLL_MS = 2000;
+const CYCLE_TTL_MS = 10000;
+
+function wantsCycle() {
+  return state.user?.role === 'FTA' && location.pathname === '/' && !!state.eventId;
+}
+
+async function pollCycle() {
+  if (!wantsCycle() || state.cycleInFlight || document.visibilityState === 'hidden') return;
+  state.cycleInFlight = true;
+  try {
+    const { data } = await apiFetch(`cycle/${encodeURIComponent(state.eventId)}`, { timeout: 4000 });
+    state.cycle = { ...data, at: Date.now() };
+    cycleSoundCheck();
+  } catch {
+    // Old numbers are worse than none: they would go on counting.
+    if (state.cycle && Date.now() - state.cycle.at > CYCLE_TTL_MS) state.cycle = null;
+  } finally {
+    state.cycleInFlight = false;
+  }
+  const typing = ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName);
+  if (state.snap && !typing && !state.busy) render();
 }
 
 function checkStale() {
@@ -736,6 +769,9 @@ window.addEventListener('online', refreshNow);
 function startLoops() {
   clearInterval(state.pollTimer);
   clearInterval(state.tickTimer);
+  clearInterval(state.cycleTimer);
+  state.cycleTimer = setInterval(pollCycle, CYCLE_POLL_MS);
+  pollCycle();
   state.pollTimer = setInterval(() => {
     if (!state.busy) pollOnce(false);
   }, 300);
@@ -777,7 +813,7 @@ async function authenticate(rawKey, fromHash = false) {
     if (sess.role === 'FTA') {
       const { data: u } = await apiFetch('users');
       state.users = u;
-      if (u.length) await loadQrForUser(u[0].id);
+      if (u.length && !sess.web_demo) await loadQrForUser(u[0].id);
     }
     const target = routeForRole(sess.role, location.pathname);
     if (location.pathname !== target) {
@@ -801,6 +837,8 @@ async function authenticate(rawKey, fromHash = false) {
 function logout(msg = '') {
   clearInterval(state.pollTimer);
   clearInterval(state.tickTimer);
+  clearInterval(state.cycleTimer);
+  state.cycle = state.cycleSounded = null;
   state.key = '';
   state.user = null;
   state.snap = null;
@@ -814,6 +852,8 @@ function logout(msg = '') {
 
 // ---------- VIEW 1: LOGIN ----------
 function languageToggle() {
+  // The page of the web demo has one for the three screens.
+  if (state.user?.web_demo) return null;
   const choose = lang => {
     if (lang === currentLanguage()) return;
     setLanguage(lang);
@@ -931,7 +971,6 @@ function renderMonitor() {
   function renderAlliance(color, title, pair) {
     const missing = pair.filter(s => s.status !== 'READY' && s.status !== 'NO_PARTICIPA').length;
     const aokText = missing === 0 ? t('allianceReady') : (missing === 1 ? t('oneMissing') : t('missingStationsCount', { count: missing }));
-    const moveSt = pair.find(s => s.move_to);
 
     const cards = pair.map(s => {
       let cls = 'st';
@@ -981,14 +1020,11 @@ function renderMonitor() {
       );
     });
 
-    return h('div', { class: `alliance ${color}` + (moveSt && !isStale ? ' has-move' : '') },
+    return h('div', { class: `alliance ${color}` },
       h('div', { class: 'ahead' },
         title,
         h('span', { class: 'aok ' + (missing === 0 ? 'ok' : 'pend'), text: aokText })
       ),
-      moveSt && !isStale
-        ? h('div', { class: 'movebar', text: t('moveTeamUpper', { team: moveSt.team, station: moveSt.move_to }) })
-        : null,
       cards
     );
   }
@@ -1214,7 +1250,6 @@ function renderTablet() {
         if (s.swapped_from) chips.push(h('span', { class: 'chip', text: t('previousTeam', { team: s.swapped_from }) }));
         if ((s.alerts || []).includes('TRIAGE_LONG')) chips.push(h('span', { class: 'chip', text: '⏱ triage > 2 min' }));
         if ((s.alerts || []).includes('UNINSPECTED')) chips.push(h('span', { class: 'chip', text: t('uninspected') }));
-        if (s.move_to) chips.push(h('span', { class: 'chip', text: `→ ${s.move_to}` }));
 
         return h('button', {
           class: cls,
@@ -1246,6 +1281,7 @@ function renderTablet() {
     state.stale ? renderOfflineBar() : null,
     appBar,
     h('div', { class: 'pad-bottom' },
+      renderTeamsIn(f),
       renderAllianceBlock('red', t('redAlliance'), stations.slice(0, 2), 0),
       renderAllianceBlock('blue', t('blueAlliance'), stations.slice(2, 4), 2),
       h('div', { class: 'h2 h2-mt-lg', text: t('resetStepsTitle') }),
@@ -1283,6 +1319,17 @@ function renderTablet() {
       )
     )
   );
+}
+
+// «Equipos en cancha»: one tap when the teams of the loaded MATCH walk in. It can be undone.
+function renderTeamsIn(f) {
+  const cur = f.current;
+  if (!cur || cur.source === 'PLANNED' || cur.match_started_at) return null;
+  const mark = on => sendAction('teams_in', { field: f.id, attempt: cur.id, on });
+  return h('div', { class: 'teams-in' }, cur.teams_in_at
+    ? [h('span', { text: '✓ ' + t('teamsInSince', { time: fmtClockHHMM(cur.teams_in_at) }) }),
+       h('button', { class: 'linkbtn', type: 'button', text: t('undo'), onClick: () => mark(false) })]
+    : h('button', { class: 'primary', type: 'button', text: t('teamsIn'), onClick: () => mark(true) }));
 }
 
 // ---------- Robot to robot: arrows, dots and swipe, in a circle ----------
@@ -1415,19 +1462,6 @@ function renderStationScreen(f, stationIdx, onBack) {
         field: f.id, attempt: cur.id, station: stationIdx,
         flag: s.not_arrived ? 'ARRIVED' : 'NOT_ARRIVED',
       }),
-    }),
-    h('button', {
-      class: 'ghost' + (s.move_to ? ' on' : ''),
-      type: 'button',
-      text: s.move_to ? t('clearMoveNotice', { station: s.move_to }) : t('wrongStationEllipsis'),
-      onClick: () => {
-        if (s.move_to) {
-          sendAction('station_flag', { field: f.id, attempt: cur.id, station: stationIdx, flag: 'CLEAR_WRONG' });
-        } else {
-          state.moveSheet = { fieldId: f.id, attemptId: cur.id, stationIdx, team: s.team };
-          render();
-        }
-      },
     }),
     state.user?.role === 'FTA'
       ? h('button', {
@@ -1889,8 +1923,153 @@ function renderFtaTopBar() {
   );
 }
 
+// ---------- Pace of the cycle (FTA only) ----------
+const PART_TEXT = { REVIEW: 'paceREVIEW', RESET: 'paceRESET', ENTRY: 'paceENTRY', CHECKLIST: 'paceCHECKLIST', START: 'paceSTART' };
+const REASON_TEXT = {
+  REFEREES: 'reasonREFEREES', SCORING: 'reasonSCORING', SYSTEM: 'reasonSYSTEM', FIELD: 'reasonFIELD', ROBOT: 'reasonROBOT', OTHER: 'reasonOTHER',
+};
+
+function fieldCycle(f) {
+  return state.cycle?.fields?.find(x => x.id === f.id)?.cycle || null;
+}
+
+// How long a part has taken and how much it is over, on this device's clock: the server says
+// from when it counts and from when it is late, so the seconds run between two answers.
+function partClock(p) {
+  const now = p.end ?? simNowMs();
+  const open = p.end === null;
+  const late = p.state === 'DONE_LATE' || p.state === 'LATE'
+    || (p.state === 'RUNNING' && p.limit !== null && now > p.limit);
+  return {
+    late, open,
+    spent: p.begin === null || p.begin > now ? null : (now - p.begin) / 1000,
+    over: late && p.limit !== null ? (now - p.limit) / 1000 : 0,
+  };
+}
+
+const plusTime = seconds => (seconds < 0 ? '-' : '+') + fmtMMSS(Math.abs(seconds), false);
+
+function paceTimes(p) {
+  if (!p.times_today) return '';
+  return t('paceTimes', { count: p.times_today }) + (p.in_a_row > 1 ? t('paceInARow', { count: p.in_a_row }) : '');
+}
+
+function paceMissing(f, c) {
+  const rest = c.rest_until !== null && c.rest_until > simNowMs() && c.missing !== 'REVIEW'
+    ? t('paceRest', { time: fmtMMSS(Math.ceil((c.rest_until - simNowMs()) / 1000), false) }) : null;
+  const byMode = {
+    NO_DATA: () => t('paceNoSource'), BREAK: () => t('paceBreak'), WAITING: () => t('paceWaiting'),
+    ABORTED: () => t('paceAborted', { match: c.after }),
+  }[c.mode];
+  if (byMode) return byMode();
+  if (!c.missing) return c.mode === 'TIMES' && c.parts[0].end !== null ? t('paceTimesOnly') : t('pacePlaying', { match: c.after });
+  if (c.parts.find(p => p.part === c.missing)?.state === 'NO_DATA') return t('paceLostSignal');
+  const stations = (f.current?.stations || []).filter(s => !['READY', 'NO_PARTICIPA'].includes(s.status));
+  const text = {
+    REVIEW: () => t('paceMissingReview'),
+    RESET: () => t(c.reset_unmarked ? 'paceMissingResetTap' : 'paceMissingReset'),
+    ENTRY: () => t('paceMissingEntry'),
+    CHECKLIST: () => t('paceMissingChecklist', { stations: stations.length
+      ? stations.map(s => s.station + (s.first_pending ? ` (${st(s.first_pending)})` : '')).join(', ') : t('paceCHECKLIST') }),
+    START: () => t(f.owner === 'HEAD_REFEREE' ? 'paceMissingStartHr' : 'paceMissingStartFtaa'),
+  }[c.missing]();
+  return rest ? `${rest} · ${text}` : c.mode === 'TIMES' ? `${text} · ${t('paceTimesOnly')}` : text;
+}
+
+// The late part the FTA is asked about: the one they tapped, the one that holds the START, or the
+// last late one. While the next MATCH is played, those of the cycle that just ended.
+function paceQuestion(f, c) {
+  const late = parts => parts.filter(p => p.attempt && partClock(p).late);
+  const latest = parts => parts.findLast(p => !p.reason) || parts.at(-1);
+  const running = late(c.parts);
+  if (running.length) {
+    const chosen = running.find(p => state.cyclePart[f.id] === `${c.after} ${p.part}`);
+    return { part: chosen || running.find(p => p.part === c.missing) || latest(running), match: null };
+  }
+  const index = state.cycle.fields.findIndex(x => x.id === f.id);
+  const last = state.cycle.rows.findLast(r => r.field === index);
+  const part = last && last.label === c.after ? latest(late(last.parts)) : null;
+  return part ? { part, match: last.label } : null;
+}
+
+function renderPace(f) {
+  const c = fieldCycle(f);
+  if (!c) return null;
+  const cells = c.parts.map(p => {
+    const clock = partClock(p);
+    const target = p.target ? t('paceOf', { time: fmtMMSS(p.target / 1000, false) }) : '';
+    let note = target;
+    if (p.state === 'NO_DATA') note = t('paceNoData');
+    else if (clock.late) note = plusTime(clock.over) + (p.part === 'RESET' && clock.open ? ` ${t('paceUnmarked')}` : '');
+    else if (!clock.open) note = `✓ ${target}`.trim();
+    const cls = 'pace-part' + (clock.late ? ' late' : '') + (clock.open ? '' : ' done') + (c.missing === p.part ? ' now' : '');
+    const body = [
+      h('span', { class: 'n', text: t(PART_TEXT[p.part]) }),
+      h('span', { class: 'v mono', text: clock.spent === null || p.state === 'NO_DATA' ? '—' : fmtMMSS(clock.spent, false) }),
+      h('span', { class: 'o', text: note }),
+    ];
+    return clock.late && p.attempt
+      ? h('button', { class: cls, type: 'button', title: paceTimes(p), onClick: () => { state.cyclePart[f.id] = `${c.after} ${p.part}`; render(); } }, body)
+      : h('div', { class: cls }, body);
+  });
+
+  // With one FIELD the next MATCH is not loaded yet while the last one is reviewed.
+  const line = c.label ? [`${c.after} → ${c.label}`] : [];
+  if (c.estimate !== null) {
+    const estimate = Math.max(c.estimate, simNowMs());
+    line.push(t('paceEstimate', { time: fmtClockHHMM(new Date(estimate).toISOString()) }));
+    if (c.due !== null && estimate - c.due >= 1000) line.push(t('paceLate', { time: plusTime((estimate - c.due) / 1000) }));
+  }
+  const compare = [];
+  if (state.cycle.usual_ms) compare.push(t('paceUsual', { time: fmtMMSS(state.cycle.usual_ms / 1000, false) }));
+  if (c.plan) compare.push(t('pacePlan', { time: fmtMMSS(c.plan / 1000, false) }));
+  if (compare.length) line.push(compare.join(', '));
+  if (c.restarted) line.push(t('paceRestarted'));
+  if (c.score_changed) line.push(t('paceScoreChanged'));
+
+  const ask = paceQuestion(f, c);
+  const names = ask && { part: t(PART_TEXT[ask.part.part]), match: ask.match };
+  const mark = reason => sendAction('delay_reason', {
+    field: state.cycle.fields[ask.part.field]?.id ?? f.id, attempt: ask.part.attempt, part: ask.part.part, reason,
+  }).then(pollCycle);
+  return h('div', { class: 'pace' + (c.alarm ? ' alarm' : '') },
+    h('div', { class: 'pace-parts' }, cells),
+    h('div', { class: 'pace-missing' }, h('span', { text: paceMissing(f, c) }),
+      c.missing === 'ENTRY' && f.current && !f.current.match_started_at
+        ? h('button', { class: 'linkbtn', type: 'button', text: t('teamsIn'),
+            onClick: () => sendAction('teams_in', { field: f.id, attempt: f.current.id, on: true }).then(pollCycle) })
+        : null),
+    line.length ? h('div', { class: 'pace-line', text: line.join(' · ') }) : null,
+    ask ? h('div', { class: 'pace-why' },
+      h('span', { text: ask.match ? t('paceWhyOf', names) : t('paceWhy', names) }),
+      Object.keys(REASON_TEXT).map(reason => h('button', {
+        type: 'button', class: ask.part.reason === reason ? 'on' : '', 'aria-pressed': String(ask.part.reason === reason),
+        text: t(REASON_TEXT[reason]), onClick: () => mark(ask.part.reason === reason ? null : reason),
+      }))) : null
+  );
+}
+
+// One pill per late part of the running cycle, with how often it has happened today.
+function paceAlerts(f) {
+  const c = fieldCycle(f);
+  if (!c) return [];
+  return c.parts.map(p => ({ p, clock: partClock(p) })).filter(x => x.clock.late).map(({ p, clock }) => {
+    const where = (state.snap?.fields || []).length > 1 ? `${f.name} · ` : '';
+    return `${where}${t(PART_TEXT[p.part])} ${plusTime(clock.over)}` + (p.times_today ? ` · ${paceTimes(p)}` : '');
+  });
+}
+
+// Sounds once per MATCH, when its estimated START goes more than 3 minutes over.
+function cycleSoundCheck() {
+  const now = (state.cycle?.fields || []).map(x => x.cycle).filter(c => c?.alarm).map(c => `${c.after}>${c.label}:${c.began}`);
+  const before = state.cycleSounded;
+  state.cycleSounded = new Set([...(before || []), ...now]);
+  if (before && soundOn() && now.some(key => !before.has(key))) { window.beep(); state.soundFlash = Date.now(); }
+}
+
 function collectFtaAlerts() {
   const pills = [];
+  for (const f of state.snap?.fields || []) pills.push(...paceAlerts(f));
   for (const f of state.snap?.fields || []) {
     const cur = f.current;
     if (cur) {
@@ -1901,9 +2080,6 @@ function collectFtaAlerts() {
         }
         if ((s.alerts || []).includes('TRIAGE_LONG')) {
           pills.push(`${f.name} · ISSUE ${s.station} > 2 min`);
-        }
-        if (s.move_to) {
-          pills.push(t('moveTeamAlert', { field: f.name, team: s.team, station: s.move_to }));
         }
       }
     }
@@ -2079,7 +2255,8 @@ function renderFtaMain() {
     });
 
     const m = f.metrics;
-    const metricsEl = m
+    // The strip already has the cycle, from START to START.
+    const metricsEl = m && !fieldCycle(f)
       ? h('div', { class: 'metrics' },
           t('averageCycle'), h('b', { text: m.cycle_avg_s ? fmtMMSS(m.cycle_avg_s, false) : '—' }),
           t('lastCycle'), h('b', { text: m.last_cycle_s ? fmtMMSS(m.last_cycle_s, false) : '—' }),
@@ -2094,6 +2271,7 @@ function renderFtaMain() {
         h('span', { class: 's' }, headSub)
       ),
       h('div', { class: ownCls }, ownText, h('div', { class: 'acts' }, ownBtns)),
+      renderPace(f),
       stationRows,
       openFieldProblems(f).map(is => h('div', { class: 'fp-row' + (is.priority ? ' ' + is.priority.toLowerCase() : '') },
         h('span', null, t('fieldProblemSummary', { problem: fieldProblemText(is) }), photoThumbs(is),
@@ -2397,8 +2575,11 @@ async function loadReport() {
   if (!state.eventId) return;
   state.report = { loading: true };
   try {
-    const { data } = await apiFetch(`export/${encodeURIComponent(state.eventId)}`, { timeout: 8000 });
-    state.report = { event: data.event, at: Date.now() };
+    const [{ data }, cycle] = await Promise.all([
+      apiFetch(`export/${encodeURIComponent(state.eventId)}`, { timeout: 8000 }),
+      apiFetch(`cycle/${encodeURIComponent(state.eventId)}`, { timeout: 8000 }).then(r => r.data, () => null),
+    ]);
+    state.report = { event: data.event, cycle, at: Date.now() };
   } catch (err) {
     state.report = { error: err.message || t('eventReadError') };
   }
@@ -2438,12 +2619,100 @@ function reportModel(ev) {
   return { fields, issues, notes };
 }
 
-function reportText(ev, m) {
+// ---------- Pace of the cycle in the report: the rows and sums of the API, as they come ----------
+const seconds = ms => (ms === null || ms === undefined ? '' : Math.round(ms / 1000));
+
+function rowPart(p) {
+  const spent = p.state === 'NO_DATA' || p.end === null || p.begin === null ? null : Math.max(0, p.end - p.begin);
+  return { spent, over: p.state === 'DONE_LATE' && p.limit !== null ? p.end - p.limit : null, reason: p.reason };
+}
+
+function cycleRow(cycle, r) {
+  const total = r.started - r.began;
+  return { from: r.after, to: r.label || '', field: cycle.fields[r.field]?.name || '', at: new Date(r.started).toISOString(),
+    total, plan: r.plan, over: r.plan === null ? null : total - r.plan, parts: r.parts.map(rowPart), raw: r };
+}
+
+function cycleTotalText(sum) {
+  const params = { count: sum.cycles, time: plusTime(sum.over_plan_ms / 1000) };
+  return sum.cycles === 1 ? t('cycleTotalOne', params) : t('cycleTotal', params);
+}
+
+function cycleReasonsText(sum) {
+  return [...Object.keys(REASON_TEXT), 'NONE'].filter(reason => sum.reasons[reason])
+    .map(reason => `${t(reason === 'NONE' ? 'reasonNONE' : REASON_TEXT[reason])} ${sum.reasons[reason]}`).join(' · ');
+}
+
+function cycleCsv(cycle) {
+  const names = Object.keys(PART_TEXT).map(p => p.toLowerCase());
+  const head = ['from', 'to', 'field', 'start_utc', 'cycle_s', 'plan_s', 'over_plan_s',
+    ...names.flatMap(n => [`${n}_s`, `${n}_over_s`, `${n}_reason`]), 'restarted', 'score_changed'];
+  const cell = value => {
+    const text = String(value ?? '');
+    // A name that starts like a formula must open as text in a spreadsheet.
+    const safe = typeof value === 'string' && /^[=+\-@\t]/.test(text) ? `'${text}` : text;
+    return /[",\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+  };
+  const rows = cycle.rows.map(r => cycleRow(cycle, r)).map(r => [r.from, r.to, r.field, r.at, seconds(r.total), seconds(r.plan), seconds(r.over),
+    ...r.parts.flatMap(p => [seconds(p.spent), seconds(p.over), p.reason || '']), r.raw.restarted, r.raw.score_changed]);
+  return [head, ...rows].map(line => line.map(cell).join(',')).join('\r\n') + '\r\n';
+}
+
+function downloadFile(name, text, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+function renderCycleReport(cycle) {
+  if (!cycle) return null;
+  const title = h('div', { class: 'h2 h2-mt-lg', text: t('cycleReport') });
+  if (!cycle.rows.length) return [title, h('div', { class: 'empty-msg', text: t('cycleNoRows') })];
+  const sum = cycle.summary;
+  const mono = (text, cls = '') => h('td', { class: `mono ${cls}`.trim(), text });
+  const over = ms => (ms === null || ms === undefined || ms === 0 ? '—' : plusTime(ms / 1000));
+  const sums = sum.cycles ? [
+    h('p', { class: 'lead', text: cycleTotalText(sum) }),
+    h('div', { class: 'table-scroll' }, h('table', { class: 'cycle-sums' },
+      h('thead', null, h('tr', null, ['cyclePart', 'cycleLateCount', 'cycleMedian', 'cycleMax', 'cycleSum'].map(key => h('th', { text: t(key) })))),
+      h('tbody', null, sum.parts.map(p => h('tr', null,
+        h('td', { text: t(PART_TEXT[p.part]) }),
+        mono(t('cycleLateOf', { late: p.late, measured: p.measured })),
+        mono(over(p.over_median_ms)), mono(over(p.over_max_ms)), mono(over(p.over_ms))))))),
+    cycleReasonsText(sum) ? h('p', { class: 'lead', text: cycleReasonsText(sum) }) : null,
+  ] : null;
+  const rows = cycle.rows.map(r => cycleRow(cycle, r));
+  return [title, h('p', { class: 'lead', text: t('cycleReportHelp') }), sums,
+    h('div', { class: 'table-scroll' }, h('table', { class: 'cycle-rows' },
+      h('thead', null, h('tr', null, h('th', { text: t('cycleMatches') }), h('th', { text: 'FIELD' }), h('th', { text: t('cycleTime') }), h('th', { text: t('cycleOverPlan') }),
+        Object.values(PART_TEXT).map(key => h('th', { text: t(key) })))),
+      h('tbody', null, rows.map(r => h('tr', null,
+        h('td', null, h('b', { class: 'mono', text: `${r.from} → ${r.to}` }), h('small', { text: fmtClockHHMM(r.at) })),
+        h('td', { text: r.field.replace(/^FIELD\s+/i, '') }),
+        mono(fmtMMSS(r.total / 1000, false)), mono(r.over === null ? '—' : plusTime(r.over / 1000)),
+        r.parts.map(p => h('td', { class: 'mono' + (p.over !== null ? ' late' : '') },
+          p.spent === null ? t('paceNoData') : fmtMMSS(p.spent / 1000, false),
+          p.over !== null ? h('small', { text: plusTime(p.over / 1000) }) : null,
+          p.over !== null && p.reason ? h('small', { text: t(REASON_TEXT[p.reason]) }) : null)))))))];
+}
+
+function reportText(ev, m, cycle) {
   const lines = [t('eventReportTitle', { name: ev.name }), t('reportGenerated', { time: fmtClockHHMM(new Date().toISOString()) }), ''];
   lines.push('FIELDs');
   for (const f of m.fields) {
     const avg = f.metrics.cycle_avg_s ? fmtMMSS(Math.round(f.metrics.cycle_avg_s), false) : '—';
     lines.push(t('fieldReportLine', { field: f.name, count: f.played, last: f.last, average: avg }));
+  }
+  if (cycle?.summary?.cycles) {
+    lines.push('', t('cycleReport').toUpperCase(), cycleTotalText(cycle.summary));
+    for (const p of cycle.summary.parts) {
+      const extra = p.late ? ` · ${t('cycleMedian')} ${plusTime(p.over_median_ms / 1000)} · ${t('cycleMax')} ${plusTime(p.over_max_ms / 1000)}` : '';
+      lines.push(`- ${t(PART_TEXT[p.part])}: ${t('cycleLateCount')} ${t('cycleLateOf', { late: p.late, measured: p.measured })}${extra}`);
+    }
+    const reasons = cycleReasonsText(cycle.summary);
+    if (reasons) lines.push(reasons);
   }
   lines.push('', `ISSUES (${m.issues.length})`);
   for (const i of m.issues) lines.push(`- ${fmtClockHHMM(i.at)} ${i.field} ${i.match} ${i.station} ${i.team} · ${i.cat} · ${i.text}${i.closed ? t('closedSuffix') : t('openSuffix')}`);
@@ -2459,17 +2728,15 @@ function renderFtaReport() {
   else if (r.error) body = h('div', { class: 'empty-msg', text: st(r.error) });
   else {
     const m = reportModel(r.event);
-    const text = reportText(r.event, m);
+    const text = reportText(r.event, m, r.cycle);
+    const today = new Date().toISOString().slice(0, 10);
     body = [
       h('div', { class: 'report-acts' },
         h('button', { class: 'primary compact-flush', type: 'button', text: t('refresh'), onClick: loadReport }),
-        h('button', { class: 'ghost', type: 'button', text: t('downloadText'), onClick: () => {
-          const a = document.createElement('a');
-          a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
-          a.download = t('reportFilename', { date: new Date().toISOString().slice(0, 10) });
-          a.click();
-          setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-        } }),
+        h('button', { class: 'ghost', type: 'button', text: t('downloadText'),
+          onClick: () => downloadFile(t('reportFilename', { date: today }), text, 'text/plain;charset=utf-8') }),
+        r.cycle?.rows?.length ? h('button', { class: 'ghost', type: 'button', text: t('cycleCsv'),
+          onClick: () => downloadFile(t('cycleFilename', { date: today }), '\ufeff' + cycleCsv(r.cycle), 'text/csv;charset=utf-8') }) : null,
         h('button', { class: 'ghost', type: 'button', text: t('print'), onClick: () => window.print() })
       ),
       h('p', { class: 'lead', text: t('reportHelp') }),
@@ -2480,6 +2747,7 @@ function renderFtaReport() {
         h('div', { class: 'k' }, t('lastMatch'), h('b', { class: 'mono', text: f.last })),
         h('div', { class: 'k' }, t('averageCycle'), h('b', { class: 'mono', text: f.metrics.cycle_avg_s ? fmtMMSS(Math.round(f.metrics.cycle_avg_s), false) : '—' }))
       ))),
+      renderCycleReport(r.cycle),
       h('div', { class: 'h2 h2-mt-lg', text: `ISSUES (${m.issues.length})` }),
       m.issues.length
         ? m.issues.map(i => h('div', { class: 'issue-li' + (i.closed ? ' closed' : '') },
@@ -2521,7 +2789,11 @@ document.addEventListener('pointerdown', () => {
 }, { capture: true });
 
 function soundOn() {
-  try { return localStorage.getItem('fta.sound') !== 'off'; } catch { return true; }
+  const defaultOn = !state.user?.simulated;
+  try {
+    const saved = localStorage.getItem('fta.sound');
+    return saved === null ? defaultOn : saved !== 'off';
+  } catch { return defaultOn; }
 }
 
 function beep() {
@@ -2581,7 +2853,7 @@ function soundButton() {
 }
 
 function installButton() {
-  if (isStandalone() || !state.key) return null;
+  if (isStandalone() || !state.key || state.user?.web_demo) return null;
   return h('button', { class: 'linkbtn install-btn', type: 'button', text: t('fullScreen'), onClick: () => {
     // The home-screen app on iPhone does not share Safari's storage: the shortcut must carry the key.
     history.replaceState(null, '', location.pathname + '#k=' + encodeURIComponent(state.key));
@@ -3042,35 +3314,7 @@ function renderSheetsAndModals() {
     );
   }
 
-  // 3. Estación equivocada sheet
-  if (state.moveSheet) {
-    const ms = state.moveSheet;
-    const close = () => { state.moveSheet = null; render(); };
-    nodes.push(
-      h('div', { class: 'dim', onClick: close }),
-      h('div', { class: 'sheet', role: 'dialog', 'aria-label': t('wrongStation') },
-        h('div', { class: 'sheet-hd' },
-          h('span', { class: 'h2', text: t('moveStationQuestion') }),
-          h('button', { class: 'ghost', type: 'button', text: t('cancel'), onClick: close })
-        ),
-        h('p', { class: 'lead', text: t('moveMonitorHelp', { team: ms.team || '' }) }),
-        h('div', { class: 'itypes' }, STATION_NAMES.map(name =>
-          h('button', {
-            class: 'itype', type: 'button',
-            onClick: async () => {
-              close();
-              await sendAction('station_flag', {
-                field: ms.fieldId, attempt: ms.attemptId, station: ms.stationIdx,
-                flag: 'WRONG_STATION', move_to: name,
-              });
-            },
-          }, h('b', { text: t('moveToUpper', { station: name }) }), h('span', { text: t('showMonitorNotice') }))
-        ))
-      )
-    );
-  }
-
-  // 4. Nota para el FTA sheet
+  // 3. Nota para el FTA sheet
   if (state.noteSheet) {
     const ns = state.noteSheet;
     const close = () => { state.noteSheet = null; render(); };
@@ -3099,7 +3343,7 @@ function renderSheetsAndModals() {
     );
   }
 
-  // 5. Handoff confirm modal (mockup 15)
+  // 4. Handoff confirm modal (mockup 15)
   if (state.confirmModal) {
     const cm = state.confirmModal;
     const close = () => { state.confirmModal = null; render(); };
@@ -3125,7 +3369,7 @@ function renderSheetsAndModals() {
     );
   }
 
-  // 6. Corregir MATCH modal
+  // 5. Corregir MATCH modal
   if (state.photoView) {
     const closeView = () => { state.photoView = null; render(); };
     nodes.push(h('div', { class: 'photo-view', role: 'dialog', 'aria-label': t('photo'), onClick: closeView },
@@ -3250,6 +3494,10 @@ function render() {
     }
   }
 
+  if (state.user.simulated && !view.querySelector('.demo')) {
+    const bar = view.querySelector('.app-bar') || view;
+    bar.prepend(h('span', { class: 'demo', text: 'DEMO' }));
+  }
   mount(appEl, view);
   renderSheetsAndModals();
 }

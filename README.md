@@ -1,176 +1,93 @@
 # FTC FieldOps
 
-FTC FieldOps is a local-first web app for FIRST Technical Advisors at FIRST Tech Challenge events. It tracks technical readiness, FIELD reset, and ISSUEs on the event LAN, with optional read-only data from FTC Live and Nexus. [Leer la guía completa en español](README.es.md).
+**The Ready Handoff, on everyone's screen.** When the four stations are ready, the FTAA taps once, and the Head Referee and the FTA see it. FieldOps is an unofficial tool for *FIRST*® Tech Challenge events. It runs on a laptop at your event, not in the cloud.
 
-| FTA view | FTAA phone | FIELD monitor |
+**[Open the live demo](https://joaquinrog.github.io/ftc-fieldops/)** · [Try it on your laptop](#try-it-on-your-laptop) · [Use it at your event](#use-it-at-your-event) · [Tell us how it went](https://github.com/joaquinrog/ftc-fieldops/issues/new?template=event_report.yml) · [Español](README.es.md)
+
+![The FTAA finishes the last station and taps Handoff to HR; the Head Referee's phone and the FTA's screen change at once](docs/img/en/handoff.gif)
+
+We used it at five regionals in Mexico in the 2026-2027 season.
+
+## One MATCH, step by step
+
+| Step | Who | In FieldOps |
 | --- | --- | --- |
-| ![FTA view](docs/img/fta.png) | ![FTAA phone](docs/img/ftaa.png) | ![FIELD monitor](docs/img/monitor.png) |
+| FIELD reset | [Field Supervisor](https://ftc-resources.firstinspires.org/ftc/volunteer/field-supervisor) | Checks off the five steps of the Field Reset Guide (A–E), or all of them with one tap |
+| Pre-match setup | FTAA | Checks wires, Hub LEDs, preload and Driver Station at the four stations; reports an ISSUE, with photos |
+| **Ready Handoff** | FTAA or [FTA](https://ftc-resources.firstinspires.org/ftc/volunteer/first-technical-advisor) | Along with the agreed signal, one tap: the FIELD is now the Head Referee's |
+| MATCH | [Head Referee](https://ftc-resources.firstinspires.org/ftc/volunteer/head-referee) | Sees that the FIELD is theirs, and taps once at the end when teams can collect their robots |
+| All event | FTA | Every FIELD on one screen: who has it, what is missing, open ISSUEs and what happened |
 
-<sub>Screenshots with fictional teams.</sub>
+| FTAA | Head Referee |
+| --- | --- |
+| <img src="docs/img/en/ftaa.png" width="300" alt="The FTAA's phone: four stations, BLUE 2 still missing its Driver Station check"> | <img src="docs/img/en/hr.png" width="300" alt="The Head Referee's phone: HR has the FIELD, and the MATCH finished button"> |
 
-## What it is and what it is not
+The [CSA](https://ftc-resources.firstinspires.org/ftc/volunteer/control-system-advisor) adds notes to the ISSUEs, and a monitor at each FIELD shows its state. Each person signs in with their own QR, in English or Spanish. All the teams in these pictures are fictional.
 
-FieldOps keeps a local record of checklists, per-MATCH FIELD reset, Ready Handoff, and ISSUEs. The server uses Rust, Axum, and SQLite. The binary includes the web interface.
+## How it follows the official guides
 
-Technical readiness recorded here does not confer official READY status. FieldOps never replaces FTC Live, Nexus, or official inspection. It never starts or stops official MATCHES. Integrations are read-only, and the app never acts as an interlock. If it fails, the event continues with official systems.
+The [Field Operations Guide](https://ftc-resources.firstinspires.org/ftc/event/field-ops-guide) (26-27.2, p. 15) calls this *field ownership*. The FTA, or their delegate, owns the FIELD until they give the Head Referee "a clear, unambiguous signal (such as a thumbs-up)": the Ready Handoff. FieldOps does not replace that signal. It records it and shows everyone who owns the FIELD.
 
-Unconfirmed external data is treated as `UNKNOWN`, and expired source health is shown as `STALE`, without a green indicator. A disabled source appears as `OFF`, and a failure may appear as `ERROR`.
+| In FieldOps | Comes from |
+| --- | --- |
+| Who owns each FIELD, the handoff, and asking for the FIELD back | Field Operations Guide, "FTA & Head Referee Workflow" |
+| The four checks per station | Field Operations Guide, "Pre-Match Set Up" and "Driver Station Readiness" |
+| FIELD reset A–E | [Field Reset Guide](https://ftc-resources.firstinspires.org/ftc/event/field-reset) |
+| The 5-minute rest of a team in Qualification (T406), and the FIELD of playoff MATCHES | [Competition Manual](https://ftc-resources.firstinspires.org/ftc/game/manual) |
 
-## Roles and routes
+## New in 0.2.0: where the time of each cycle goes
 
-| Role | Route | Use |
+The FTA's screen splits the cycle into Review, Reset, Entry, Checklist and Start, compares each part with the event's schedule, and says what is still missing. Only the FTA sees it.
+
+![The FTA's screen: the five parts of the cycle, what is missing at each station and an open ISSUE at BLUE 2](docs/img/en/fta.png)
+
+It is rehearsed against FTC Live v8.1.0 and **not used at an event yet**. [How it works](docs/cycle.md).
+
+## What it never does
+
+- **It does not run the event.** It never starts, stops or holds a MATCH, and it is not an interlock.
+- **It does not write to FTC Live or Nexus.** Both connections are optional and read-only.
+- **It decides nothing official:** not inspection, scores, penalties, ARENA FAULTS or replays.
+- **It does not send your records out.** Checklists, ISSUEs and photos stay on your laptop. With Nexus on, it asks Nexus about your event with your API key, and nothing else.
+- **If it fails, the event goes on** with your agreed signal, as the guide says.
+
+## Where it fits
+
+| Tool | Use it for | With FieldOps |
 | --- | --- | --- |
-| `FTA` | `/` | Manages events, FIELDs, profiles, and technical operations. |
-| `FTAA` | `/t` | Runs checklists and logs ISSUEs on assigned FIELDs. |
-| `HR` | `/monitor` | The Head Referee records local MATCH signals and permission to collect robots. |
-| `FIELD_SUPERVISOR` | `/fs` | Confirms FIELD reset for each MATCH. |
-| `CSA` | `/` | The Control System Advisor has permission to record observations. |
-| `VIEWER` | `/monitor`, `/monitor/{field}` | Read-only view. Use the second route to select a FIELD by ID. |
+| FTC Live | Scores, schedule, displays and the official record | FieldOps reads which MATCH is loaded and when it starts and ends |
+| FTA Notepad, in FTC Live | Notes on team and MATCH issues | Keep using it. An ISSUE in FieldOps is for getting this MATCH ready |
+| [Nexus](https://ftc.nexus) | Queuing and calling teams | FieldOps reads the queue, the schedule and who is missing inspection |
 
-Each profile QR contains a revocable key scoped to the event. The operator key gives FTA access.
+## Try it on your laptop
 
-## Install
-
-Download the package for the laptop that will run the server from the [latest release](https://github.com/joaquinrog/ftc-fieldops/releases/latest): Linux x86_64 or arm64, macOS arm64 (Apple silicon), or Windows x86_64. Packages are named `fieldops-VERSION-TARGET`: `x86_64-unknown-linux-gnu` is Linux x86_64, `aarch64-unknown-linux-gnu` Linux arm64, `aarch64-apple-darwin` macOS and `x86_64-pc-windows-msvc` Windows. Check it against `SHA256SUMS` from the same release (`sha256sum -c SHA256SUMS --ignore-missing`, or `Get-FileHash` on Windows) and unpack it. The package holds the `fieldops` binary (the web interface is inside it), `tools/event_setup.py`, `tools/sources.example.json`, the license, and this guide.
-
-The binaries are not signed:
-- **macOS:** the first time, run `xattr -d com.apple.quarantine ./fieldops`, or right-click it in Finder and choose Open.
-- **Windows:** if SmartScreen stops it, choose "More info" → "Run anyway". Allow the firewall prompt only for private networks.
-
-You also need Python 3.10 or newer for `tools/event_setup.py`. The Linux binaries need glibc 2.34 or newer (Ubuntu 22.04, Debian 12, Fedora 35 or later).
-
-**Build from source** instead: Rust as pinned in `rust-toolchain.toml` and a C compiler (SQLite is built in). From the repository root, run `cargo build --release --locked`; the binary is `target/release/fieldops`.
-
-## Set up with a coding agent
-
-The steps above and the quick start below work by hand. If you use a coding agent that can run commands on this laptop (Claude Code, Codex, Gemini CLI or similar), you can paste this prompt instead. The agent follows this same guide; the rules keep the access keys out of the chat, because everything the agent reads goes to its model provider.
-
-```text
-Set up FTC FieldOps on this laptop for my event. Follow the "Install" and
-"Quick start for your event" sections of the README in
-https://github.com/joaquinrog/ftc-fieldops, using the latest release.
-
-First ask me: the event name, its IANA time zone (e.g. America/Mexico_City),
-how many FIELDs, and whether this is a real event or a demo.
-
-Rules:
-- Download only from that repository's Releases page and check the package
-  against SHA256SUMS. If it does not match, stop and tell me.
-- Keep the data in "fieldops-data" in my home folder. If it already exists,
-  ask me before using it; never delete or overwrite it.
-- Never open, print, copy or summarize *.operator-key or qr-cards.html: they
-  hold the access keys. Give me their paths only.
-- Ask me before using sudo, changing the firewall or installing anything.
-- Find this laptop's IP address on the event network, show it to me and wait
-  for my OK before you start the server.
-- Start the server so it keeps running after you finish, and leave it running.
-- At the end tell me the URL to open, the path of qr-cards.html, and how to
-  stop the server.
-```
-
-Then do step 3 of the quick start yourself: sign in with the operator key and hand out the cards.
-
-## Quick start for your event
-
-The commands below run from the unpacked package folder. When you build from source, run them from the repository root and use `target/release/fieldops` instead of `./fieldops`. `./fieldops --help` lists the commands.
-
-To try it first, use `demo` instead of `real` in step 1, add `--mode demo` in step 2, and sign in with `demo.operator-key` in step 3. Demo and real data live in separate files.
-
-1. Choose a new private data directory and start the server. Replace `LAPTOP_IP` with the IP address of the event LAN interface: the Wi-Fi or Ethernet connected to the event network, not Docker or VPN interfaces (`ip -4 addr` on Linux, `ipconfig getifaddr en0` on macOS, `ipconfig` on Windows). The server runs in the foreground; Ctrl+C stops it cleanly.
-
-   Linux and macOS:
+1. Download the package for your system from the [latest release](https://github.com/joaquinrog/ftc-fieldops/releases/latest) and unpack it.
+2. In that folder, run:
 
    ```sh
-   DATA="$HOME/fieldops-data"
-   BASE="http://LAPTOP_IP:8765"
-   install -d -m 0700 "$DATA"
-   ./fieldops "$DATA" 8765 real "$BASE"
+   ./fieldops try
    ```
 
-   Windows (PowerShell). Keep the data under your user folder (`%USERPROFILE%`): Windows does not use the 0600/0700 permissions that Linux and macOS get, so the folder's own access rules protect the keys. Time zones come from the ICU data built into Windows 10 version 1903 or later.
+   On Windows it is `.\fieldops.exe try`. The program is not signed: [what to do if your system stops it](docs/install.md#download).
+3. Open the links it prints. Try the FTAA and the Head Referee side by side.
 
-   ```powershell
-   $DATA = "$env:USERPROFILE\fieldops-data"
-   $BASE = "http://LAPTOP_IP:8765"
-   .\fieldops.exe $DATA 8765 real $BASE
-   ```
+It is a simulated event that plays by itself. It listens only on your laptop, and Ctrl+C stops it and deletes its data.
 
-2. Leave the server running. In another terminal, use the same directory and origin, and replace the sample name and time zone with your event's values. Use an IANA time zone identifier.
+## Use it at your event
 
-   ```sh
-   python3 tools/event_setup.py --dir "$DATA" --base "$BASE" \
-     --event "Example event" --timezone "America/Mexico_City" \
-     --default-roles
-   ```
+Show it first to the Scorekeeper and the Technical Director. To read FTC Live, FieldOps shares the scoring network, and the [FTC Live Setup Guide](https://ftc-resources.firstinspires.org/ftc/event/scoring-setup) asks for a dedicated one. If they prefer not to share it, [use another router](docs/network.md#ask-first).
 
-   `--event` and `--timezone` are required. `--default-roles` creates one profile per role: FTAA (every FIELD), Head Referee, Field Supervisor, CSA and one monitor per FIELD. Names are optional: without one, the profile is named after its role ("Head Referee", "Head Referee 2"…). To add more, use `--person "[Name:]ROLE[:FIELD]"`, for example `--person HR` or `--person "Ana:CSA"`. An `FTAA` profile with `*` instead of a FIELD covers every FIELD. An FTAA without a FIELD cannot hand off: the command warns, and the FTA assigns one in **People & QR** (each FIELD has one FTAA; assigning one replaces the previous). For one FIELD you can leave out `--fields`; for more, pass how many (`--fields 3` creates FIELD 1 to FIELD 3) or their names, comma-separated. Each name must end in its FTC Live FIELD number. The views adapt to however many FIELDs the event has. The playoff plan uses the manual's tables for one or two FIELDs; with three or more it plans nothing and waits for FTC Live to load each MATCH on its FIELD. MATCHES that FTC Live sends with `field 0` (the finals) go to FIELD 1; **Settings → MATCHES without a FIELD** picks another FIELD or "Don't assign". With a single FIELD they always go there. Running the command again reuses what already exists.
+We run it on the spare laptop, which can also be the FTC Live backup server.
 
-3. Open the origin on the laptop and sign in with the key from `real.operator-key`. Open `qr-cards.html` from the private directory and give each card only to its recipient. Both files are private and should have 0600 permissions. If a card is lost, revoke the profile from the FTA view.
+- [Install it and set up your event](docs/install.md)
+- [Network, spare laptop, and what to do if the scoring laptop fails](docs/network.md)
+- [Connect FTC Live and Nexus](docs/sources.md)
+- [Backups and working by hand](docs/operations.md)
 
-## Language
+## Who makes it
 
-The interface is in Spanish and English. Every screen has an **ES | EN** switch; each device remembers its language and `?lang=en` in the URL forces it. Default checklists and server error messages are translated too. Notes, names and checklists you edit are shown as written.
+Joaquín Rosales, FTA in Mexico, with what we learned at five regionals. If you try it, [tell us how it went](https://github.com/joaquinrog/ftc-fieldops/issues/new?template=event_report.yml): what helped, what got in the way and what you would change.
 
-## Configure Nexus and FTC Live
+You can also [contribute](CONTRIBUTING.md), read [what changed](CHANGELOG.md) or [report a security problem](SECURITY.md). MIT license; see also the [third-party licenses](THIRD_PARTY_LICENSES.md).
 
-Copy `tools/sources.example.json` to `$DATA/sources.json` and set its permissions to 0600. Edit the file and set `enabled` to `true` for each source you plan to use. The server reads the file at startup. Restart between MATCHES to apply changes.
-
-- **Nexus.** Set `event_key` and set `key_file` to the absolute path of a file dedicated to the API key, with 0600 permissions. Use a local editor to save it. Never paste the key into chats, logs, or commands. The minimum `poll_seconds` interval is 30 seconds.
-- **FTC Live.** Set `base_url` to the scoring server's origin without a trailing slash and `event_code` to the event code. `schedule` enables the optional schedule read. Use FIELD names ending in the number FTC Live sends, such as `FIELD 1`, and avoid using the same number across open events.
-
-You can operate manually with the sources disabled or the file absent.
-
-## Event network
-
-We recommend a fixed IP outside the DHCP range, arranged with the LAN administrator. Connect the laptop by Ethernet when possible. If the origin changes, regenerate the cards. Restrict the firewall rule for port 8765 to the event LAN interface.
-
-An HTTP origin with an explicit IP makes the server listen only on that IP. [ADR-002](docs/adr/ADR-002-lan-http-qr.md) accepts HTTP on an isolated LAN so devices can connect without installing a CA on each one. HTTP is unencrypted. Keys are revocable, and the app validates Host and Origin. Keep the app off public networks and the Internet.
-
-## Backup and restore
-
-The server attempts to create a verified SQLite backup in `$DATA/backups/` every 15 minutes. To create a copy on demand at a new private destination, run this command.
-
-```sh
-./fieldops backup "$DATA" real "$DATA/backup.sqlite3"
-```
-
-Keep `real.operator-key` with 0600 permissions. Photos are outside the SQLite database, but every backup in `$DATA/backups/` also keeps a copy in `$DATA/backups/photos/`: copying the whole `backups/` folder to a USB drive takes everything. The `fieldops backup` command copies only the database; in that case copy `photos/` separately.
-
-To restore, create another 0700 directory. Copy the backup as `real.sqlite3`, the matching key as `real.operator-key`, and the photos into `photos/`. Start in `real` mode using the restored directory. Before switching operations, verify that you can sign in and that the expected event, revision, and photos are present. Keep the original directory. To roll back to an earlier version, use the pre-upgrade backup and its matching binary.
-
-## Manual operation
-
-If a source fails, the FTA or assigned FTAA can enter the MATCH manually in FieldOps. Confirm the schedule and official status in FTC Live and the queue in Nexus. If FieldOps stops responding, coordinate FIELD reset, technical readiness, and handoff verbally. The event continues with official systems.
-
-## Field lessons
-
-- **ALLIANCES in FTC Live.** Qualification used `team1/team2`, while playoffs used `seed/captain/pick1/pick2`. Two-team ALLIANCES were observed with `pick2 = -1`. Test a playoff payload before the event.
-- **FIELD and stations.** FTC Live sent `field: 0` in a final. That value does not identify an actual FIELD. An empty station was also observed as `0`. Exclude it from the team list.
-- **Active MATCH.** In the field trial, `/matches/` returned Qualification. `/matches/active/` restored loaded MATCHES, including playoffs, after a restart.
-- **Late scoring.** Scorekeepers often commit or post a MATCH after loading the next one. FieldOps applies those late states to the right MATCH, and a replay of the loaded MATCH starts over.
-- **Queue in Nexus.** Advance from Q1 with the queuing button, without skipping. Changing the status of a later MATCH leaves earlier MATCHES open. The backlog skewed the estimates.
-
-## Tests
-
-From the repository root. CI runs everything except the browser tests on Linux (x86_64 and arm64), macOS and Windows; the browser tests need Playwright for Python and its Chromium.
-
-```sh
-cargo test --locked
-cargo clippy --locked --all-targets -- -D warnings
-cargo build --release --locked
-python3 tests/smoke_binary.py target/release/fieldops   # any OS
-python3 tests/smoke.py                                   # Linux and macOS
-python3 tests/test_i18n.py
-python3 -m tests.test_ftcevents
-python3 tests/ui.py          # browser, mock server
-python3 tests/e2e_real.py    # browser, real binary in demo mode
-python3 tests/swipe.py       # browser
-```
-
-## Contributing and license
-
-Contributions are welcome: read [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately as described in [SECURITY.md](SECURITY.md).
-
-MIT. Third-party licenses are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
-
-FTC FieldOps is a community project, not affiliated with or endorsed by FIRST. FIRST®, FIRST Tech Challenge®, and FTC® are trademarks of FIRST.
+*FIRST*®, *FIRST*® Tech Challenge, and FTC® are registered trademarks of *FIRST*® (www.firstinspires.org) which is not overseeing, involved with, or responsible for this activity, product, or service.

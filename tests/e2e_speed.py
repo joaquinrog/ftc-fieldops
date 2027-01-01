@@ -63,8 +63,8 @@ with tempfile.TemporaryDirectory() as folder:
         ana = next(u for u in call("/api/v1/users", key=fta) if u["name"] == "Ana")["id"]
         act("delegate", field=f1, actor=ana)
         act("ownership", field=f1, action="CONFIRM_FTA")
-        a1 = act("attempt", field=f1, label="Q12", teams=["23456", "31415", "27182", "16180"])["attempt"]
-        act("attempt", field=f2, label="Q11", teams=["11111", "22222", None, "44444"])
+        a1 = act("attempt", field=f1, label="Q12", teams=["70103", "70106", "70105", "70107"])["attempt"]
+        act("attempt", field=f2, label="Q11", teams=["70101", "70102", None, "70104"])
         for item in ["cables", "hubs", "preload", "ds"]:
             act("check_item", field=f1, attempt=a1, station=0, item=item, state="OK")
         act("station_flag", field=f1, attempt=a1, station=1, flag="NOT_ARRIVED")
@@ -107,7 +107,7 @@ with tempfile.TemporaryDirectory() as folder:
         with sync_playwright() as p:
             browser = p.chromium.launch()
             def page(key, path, size, name, latency=0):
-                ctx = browser.new_context(viewport={"width": size[0], "height": size[1]})
+                ctx = browser.new_context(locale="es-MX", viewport={"width": size[0], "height": size[1]})
                 pg = ctx.new_page()
                 if latency:
                     cdp = ctx.new_cdp_session(pg)
@@ -177,7 +177,7 @@ with tempfile.TemporaryDirectory() as folder:
             toast_err = tab.locator(".toast.err").count() and tab.locator(".toast.err").is_visible()
             print(f"handoff with a concurrent change: owner={owner} in {t_handoff*1000:.0f} ms, raced={raced['done']}, error toast={bool(toast_err)}")
             # 4) a locked phone / hidden tab: timers frozen; coming back must refresh at once
-            ctx = browser.new_context(viewport={"width": 1366, "height": 768})
+            ctx = browser.new_context(locale="es-MX", viewport={"width": 1366, "height": 768})
             ctx.add_init_script("window.__realSetInterval = window.setInterval; window.setInterval = () => 0;")
             frozen = ctx.new_page()
             frozen.goto(f"{BASE}/monitor/{f1}#k={keys['VIEWER']}")

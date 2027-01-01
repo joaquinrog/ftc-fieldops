@@ -65,8 +65,16 @@ def run_functional_suite(engine_name: str, engine):
     try:
         browser = engine.launch(headless=True)
 
+        # The first visit is in the language of the browser; the choice and the URL win over it.
+        for locale, button in (("en-US", "Sign in"), ("es-419", "Entrar"), ("fr-FR", "Sign in")):
+            first_ctx = browser.new_context(locale=locale)
+            first = first_ctx.new_page()
+            first.goto(url)
+            expect(first.get_by_role("button", name=button)).to_be_visible()
+            first_ctx.close()
+
         # Language choice updates the 390px login and survives reload.
-        lang_ctx = browser.new_context(viewport={"width": 390, "height": 844})
+        lang_ctx = browser.new_context(locale="es-MX", viewport={"width": 390, "height": 844})
         login = lang_ctx.new_page()
         attach_error_collectors(login, errors)
         login.goto(url)
@@ -101,7 +109,7 @@ def run_functional_suite(engine_name: str, engine):
         lang_ctx.close()
 
         # Server updated while pages are open: people get a reload button, monitors reload alone.
-        upd_ctx = browser.new_context(viewport={"width": 390, "height": 844})
+        upd_ctx = browser.new_context(locale="es-MX", viewport={"width": 390, "height": 844})
         upd = upd_ctx.new_page()
         attach_error_collectors(upd, errors)
         upd.goto(f"{url}/?lang=es#k={KEYS['fta']}")
@@ -134,7 +142,7 @@ def run_functional_suite(engine_name: str, engine):
         upd_ctx.close()
 
         # 1. Monitor context (VIEWER via #k=) + DEMO badge visible
-        mon_ctx = browser.new_context(viewport={"width": 1920, "height": 1080})
+        mon_ctx = browser.new_context(locale="es-MX", viewport={"width": 1920, "height": 1080})
         mon = mon_ctx.new_page()
         attach_error_collectors(mon, errors)
         mon.goto(f"{url}/monitor/f1#k={KEYS['viewer']}")
@@ -145,24 +153,24 @@ def run_functional_suite(engine_name: str, engine):
 
         # 1b. FTAA with incomplete session_check opens long checklist first
         set_scenario(url, "session_open")
-        sess_ctx = browser.new_context(viewport={"width": 820, "height": 1180})
+        sess_ctx = browser.new_context(locale="es-MX", viewport={"width": 820, "height": 1180})
         sess_pg = sess_ctx.new_page()
         attach_error_collectors(sess_pg, errors)
         sess_pg.goto(f"{url}/#k={KEYS['ftaa']}")
         expect(sess_pg).to_have_url(f"{url}/t", timeout=5000)
         expect(sess_pg.get_by_text("Sin mantenimiento pendiente")).to_be_visible(timeout=3000)
         sess_pg.get_by_role("button", name="‹ Estaciones").click()
-        expect(sess_pg.get_by_text("27182")).to_be_visible(timeout=3000)
+        expect(sess_pg.get_by_text("70105")).to_be_visible(timeout=3000)
         sess_ctx.close()
         set_scenario(url, "pending")
 
         # 2. Tablet FTAA context (#k= routes to /t)
-        tab_ctx = browser.new_context(viewport={"width": 820, "height": 1180})
+        tab_ctx = browser.new_context(locale="es-MX", viewport={"width": 820, "height": 1180})
         tab = tab_ctx.new_page()
         attach_error_collectors(tab, errors)
         tab.goto(f"{url}/#k={KEYS['ftaa']}")
         expect(tab).to_have_url(f"{url}/t", timeout=5000)
-        expect(tab.get_by_text("27182")).to_be_visible()
+        expect(tab.get_by_text("70105")).to_be_visible()
 
         # Check touch targets >= 48px on tablet
         small_btns = tab.evaluate("""() => {
@@ -173,8 +181,8 @@ def run_functional_suite(engine_name: str, engine):
         }""")
         assert not small_btns, f"Buttons < 48px on tablet: {small_btns}"
 
-        # Tablet opens BLUE 1 (27182) and marks remaining 3 items OK -> monitor reflects LISTO in <= 2s
-        tab.get_by_text("27182").click()
+        # Tablet opens BLUE 1 (70105) and marks remaining 3 items OK -> monitor reflects LISTO in <= 2s
+        tab.get_by_text("70105").click()
         expect(tab.get_by_text("LEDs Control y Expansion Hub")).to_be_visible()
         # Mark LEDs, Precarga, DS Readiness OK
         for item_label in ["LEDs Control y Expansion Hub", "Precarga", "DS Readiness"]:
@@ -183,7 +191,7 @@ def run_functional_suite(engine_name: str, engine):
             expect(row).to_have_class(re_class("ok"), timeout=3000)
 
         # Monitor in other context must reflect BLUE 1 LISTO within 2s
-        blue1_mon = mon.locator(".st", has_text="27182")
+        blue1_mon = mon.locator(".st", has_text="70105")
         expect(blue1_mon.get_by_text("LISTO")).to_be_visible(timeout=2000)
 
         # 3. NOT_ARRIVED toggle from tablet -> monitor reflects NO HA LLEGADO
@@ -201,7 +209,7 @@ def run_functional_suite(engine_name: str, engine):
         expect(blue1_mon.get_by_text("Eléctrico / corto · Cable suelto en batería")).to_be_visible(timeout=2500)
 
         # 5. Field Supervisor "Todo OK" -> monitor reset bar turns green
-        fs_ctx = browser.new_context(viewport={"width": 820, "height": 1180})
+        fs_ctx = browser.new_context(locale="es-MX", viewport={"width": 820, "height": 1180})
         fs = fs_ctx.new_page()
         attach_error_collectors(fs, errors)
         fs.goto(f"{url}/#k={KEYS['fs']}")
@@ -211,7 +219,7 @@ def run_functional_suite(engine_name: str, engine):
         expect(mon.locator(".resetbar.yes")).to_be_visible(timeout=2500)
 
         # 6. FTA HANDOFF confirm modal (409 OTHER_FIELD_IN_MATCH)
-        fta_ctx = browser.new_context(viewport={"width": 1920, "height": 1080})
+        fta_ctx = browser.new_context(locale="es-MX", viewport={"width": 1920, "height": 1080})
         fta = fta_ctx.new_page()
         attach_error_collectors(fta, errors)
         fta.goto(f"{url}/#k={KEYS['fta']}")
@@ -262,7 +270,7 @@ def capture_all_screenshots():
             browser = p.chromium.launch(headless=True)
 
             def snap(name: str, vp: tuple, fn):
-                ctx = browser.new_context(viewport={"width": vp[0], "height": vp[1]})
+                ctx = browser.new_context(locale="es-MX", viewport={"width": vp[0], "height": vp[1]})
                 page = ctx.new_page()
                 attach_error_collectors(page, errors)
                 fn(page)
@@ -276,13 +284,6 @@ def capture_all_screenshots():
             snap("01-m-pending", (1920, 1080), lambda pg: (
                 pg.goto(f"{url}/monitor/f1#k={KEYS['viewer']}"),
                 expect(pg.get_by_text("Q12")).to_be_visible()
-            ))
-
-            # 02-m-move
-            set_scenario(url, "move")
-            snap("02-m-move", (1920, 1080), lambda pg: (
-                pg.goto(f"{url}/monitor/f1#k={KEYS['viewer']}"),
-                expect(pg.get_by_text("MOVER A BLUE 2")).to_be_visible()
             ))
 
             # 03-m-ready
@@ -312,21 +313,21 @@ def capture_all_screenshots():
             set_scenario(url, "pending")
             snap("06-t-grid", (820, 1180), lambda pg: (
                 pg.goto(f"{url}/#k={KEYS['ftaa']}"),
-                expect(pg.get_by_text("27182")).to_be_visible()
+                expect(pg.get_by_text("70105")).to_be_visible()
             ))
 
             # 07-t-station
             snap("07-t-station", (820, 1180), lambda pg: (
                 pg.goto(f"{url}/#k={KEYS['ftaa']}"),
-                expect(pg.get_by_text("27182")).to_be_visible(),
-                pg.get_by_text("27182").click(),
+                expect(pg.get_by_text("70105")).to_be_visible(),
+                pg.get_by_text("70105").click(),
                 expect(pg.get_by_text("LEDs Control y Expansion Hub")).to_be_visible()
             ))
 
             # 08-t-detail
             snap("08-t-detail", (820, 1180), lambda pg: (
                 pg.goto(f"{url}/#k={KEYS['ftaa']}"),
-                pg.get_by_text("27182").click(),
+                pg.get_by_text("70105").click(),
                 pg.locator(".row", has_text="LEDs Control y Expansion Hub").get_by_role("button", name="+ Detalles").click(),
                 expect(pg.get_by_text("Verde fijo con parpadeos azules")).to_be_visible()
             ))
@@ -334,7 +335,7 @@ def capture_all_screenshots():
             # 09-t-issue
             snap("09-t-issue", (820, 1180), lambda pg: (
                 pg.goto(f"{url}/#k={KEYS['ftaa']}"),
-                pg.get_by_text("16180").click(),
+                pg.get_by_text("70107").click(),
                 pg.get_by_role("button", name="Reportar ISSUE").click(),
                 pg.get_by_label("Descripción del issue").fill("DS no ve al RC"),
                 expect(pg.get_by_text("¿Qué tipo de issue es?")).to_be_visible()

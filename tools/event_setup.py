@@ -71,7 +71,7 @@ def main():
 
     keyfile = Path(a.dir) / f"{a.mode}.operator-key"
     if os.name == "posix" and keyfile.stat().st_mode & 0o077:
-        sys.exit(f"{keyfile} debe tener permisos 0600")
+        sys.exit(f"Needs 0600 permissions / Debe tener permisos 0600: {keyfile}")
     op = keyfile.read_text(encoding="ascii").strip()
     base = a.base.rstrip("/")
 
@@ -86,7 +86,7 @@ def main():
                 return r.read().decode() if raw else json.load(r)
         except HTTPError as e:
             body = e.read().decode(errors="replace")[:200]
-            sys.exit(f"Error {e.code} en {route}: {body}")
+            sys.exit(f"Error {e.code} on / en {route}: {body}")
 
     events = call("/api/v1/events")["events"]
     event = next((e["id"] for e in events if e["name"] == a.event and not e["archived"]), None)
@@ -101,16 +101,16 @@ def main():
 
     if not event:
         event = act("create", name=a.event, season=a.season, timezone=a.timezone)["event"]
-        print(f"Evento creado: {a.event}")
+        print(f"Event created / Evento creado: {a.event}")
     else:
-        print(f"Evento existente: {a.event}")
+        print(f"Existing event / Evento existente: {a.event}")
     snap = call(f"/api/v1/event/{event}")
     rev[0] = snap["revision"]
     have = {f["name"]: f["id"] for f in snap["fields"]}
     for name in field_names(a.fields):
         if name not in have:
             act("field", name=name)
-            print(f"FIELD creado: {name}")
+            print(f"FIELD created / FIELD creado: {name}")
     snap = call(f"/api/v1/event/{event}")
     rev[0] = snap["revision"]
     fields = {f["name"]: f["id"] for f in snap["fields"]}
@@ -125,32 +125,34 @@ def main():
     for spec in specs:
         parts = parse_person(spec, used)
         if not parts:
-            sys.exit(f"--person inválido: {spec!r} (roles: {', '.join(sorted(ROLES))})")
+            sys.exit(f"Invalid / Inválido --person: {spec!r} (roles: {', '.join(sorted(ROLES))})")
         name, role = parts[0], parts[1]
         user = existing.get(name)
         if not user:
             user = act("user", name=name, role=role)["user"]
-            print(f"Persona creada: {name} ({ROLE_LABEL[role]})")
+            print(f"Person created / Persona creada: {name} ({ROLE_LABEL[role]})")
         if role == "FTAA" and len(parts) > 2:
             # "*" = one FTAA profile for every FIELD; the phone picks the FIELD.
             targets = list(fields) if parts[2] == "*" else [parts[2]]
             for target in targets:
                 fid = fields.get(target)
                 if not fid:
-                    sys.exit(f"No existe el FIELD {target!r}")
+                    sys.exit(f"No such FIELD / No existe el FIELD {target!r}")
                 act("delegate", field=fid, actor=user["id"])
-                print(f"  {name} queda como FTAA de {target}")
+                print(f"  {name}: FTAA of / FTAA de {target}")
         if role == "FTAA":
             ftaas[user["id"]] = name
         svg = call(f"/api/v1/qr/{user['id']}", raw=True)
-        where = ("todos los FIELDs" if parts[2] == "*" else parts[2]) if len(parts) > 2 else ""
+        where = ("all FIELDs / todos los FIELDs" if parts[2] == "*" else parts[2]) if len(parts) > 2 else ""
         cards.append((name, ROLE_LABEL[user["role"]], where, svg))
 
     # Each FIELD has one FTAA: a later spec (like --default-roles FTAA:*) replaces an earlier one.
     delegates = {(f.get("delegate") or {}).get("id") for f in call(f"/api/v1/event/{event}")["fields"]}
     for uid, name in ftaas.items():
         if uid not in delegates:
-            print(f"AVISO: {name} (FTAA) no tiene FIELD y no podrá hacer handoff. Cada FIELD tiene un solo FTAA. "
+            print(f"WARNING: {name} (FTAA) has no FIELD and cannot hand off. Each FIELD has one FTAA. "
+                  f"Use --person \"{name}:FTAA:FIELD 1\" or assign one in People & QR.\n"
+                  f"  / AVISO: {name} (FTAA) no tiene FIELD y no podrá hacer handoff. Cada FIELD tiene un solo FTAA. "
                   f"Usa --person \"{name}:FTAA:FIELD 1\" o asígnalo en Personas y QR.")
 
     out = Path(a.dir) / "qr-cards.html"
@@ -160,10 +162,10 @@ def main():
                 "body{font-family:sans-serif;margin:16px}.c{display:inline-block;width:62mm;border:1px solid #000;"
                 "padding:4mm;margin:3mm;text-align:center;page-break-inside:avoid}.c svg{width:50mm;height:50mm}"
                 "h2{margin:2mm 0 0;font-size:16pt}p{margin:1mm 0;font-size:11pt}</style>"
-                f"<p>{html.escape(a.event)} · {html.escape(base)} · Confidencial: cada QR es la llave de una persona. Revocar desde la vista FTA si se pierde.</p>")
+                f"<p>{html.escape(a.event)} · {html.escape(base)} · Confidential: each QR is one person's key. If a card is lost, revoke it from the FTA view. / Confidencial: cada QR es la llave de una persona. Revocar desde la vista FTA si se pierde.</p>")
         for name, role, field, svg in cards:
             f.write(f"<div class=c>{svg}<h2>{html.escape(name)}</h2><p>{html.escape(role)} {html.escape(field)}</p></div>")
-    print(f"Tarjetas QR: {out} (0600). Ábrelo en el navegador e imprime.")
+    print(f"QR cards / Tarjetas QR: {out} (0600)\nOpen it in a browser and print it. / Ábrelo en el navegador e imprime.")
 
 
 if __name__ == "__main__":

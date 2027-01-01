@@ -52,7 +52,8 @@ jobs:
         run: |
           name="fieldops-${GITHUB_REF_NAME}-${{ matrix.target }}"
           mkdir -p "dist/$name/tools"
-          cp "target/release/fieldops${{ matrix.exe }}" LICENSE README.md README.es.md THIRD_PARTY_LICENSES.md CHANGELOG.md "dist/$name/"
+          cp "target/release/fieldops${{ matrix.exe }}" *.md LICENSE "dist/$name/"
+          cp -r docs "dist/$name/"
           cp tools/event_setup.py tools/sources.example.json "dist/$name/tools/"
           cd dist
           if [ "${{ runner.os }}" = "Windows" ]; then

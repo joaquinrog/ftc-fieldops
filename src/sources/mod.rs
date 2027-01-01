@@ -9,18 +9,20 @@ use reqwest::{Client, StatusCode, Url, header::HeaderValue};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
+    collections::HashSet,
     sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{runtime::Handle, time::Instant};
 
 /// Contents of `local_private/sources.json` (0600). Missing file = both sources OFF.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default)]
 pub struct SourcesConfig {
-    #[serde(default)]
     pub ftclive: Option<FtcLiveConfig>,
-    #[serde(default)]
     pub nexus: Option<NexusConfig>,
+    /// Why a source could not be configured. Never holds contents of the file.
+    ftclive_problem: Option<String>,
+    nexus_problem: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -59,6 +61,19 @@ pub enum SourceEvent {
         field: Option<u32>,
         label: String,
         teams: [Option<String>; 4],
+    },
+    /// On (re)connect only: a MATCH still in play or in review in a FIELD that already has the
+    /// next one loaded. The loaded one is a `MatchLoad`.
+    MatchInPlay {
+        field: Option<u32>,
+        label: String,
+        teams: [Option<String>; 4],
+    },
+    /// On (re)connect only: the FIELD has several loaded MATCHES, all unplayed, in the order of the
+    /// list. FTC Live does not say which one it has loaded; the app decides from what it saw.
+    MatchChoice {
+        field: Option<u32>,
+        matches: Vec<(String, [Option<String>; 4])>,
     },
     /// MATCH_START / MATCH_ABORT / MATCH_COMMIT / MATCH_POST → "STARTED" | "ABORTED" | "COMMITTED" | "POSTED".
     MatchState {
@@ -117,6 +132,8 @@ struct Observation {
     status: SourceStatus,
     valid_until: Option<Instant>,
     stale_detail: &'static str,
+    /// When the messages of this connection began (Unix ms); a cut starts it over.
+    since: Option<i64>,
 }
 
 impl Default for Health {
@@ -125,11 +142,43 @@ impl Default for Health {
             status: SourceStatus::off(),
             valid_until: None,
             stale_detail: "",
+            since: None,
         })))
     }
 }
 
+/// Qualification MATCHES whose scheduled time Nexus already gave, so FTC Live is not asked again.
+#[derive(Clone, Default)]
+struct NexusTimes {
+    expected: bool,
+    known: Arc<Mutex<HashSet<u32>>>,
+}
+
+impl NexusTimes {
+    fn expected() -> Self {
+        Self { expected: true, ..Self::default() }
+    }
+
+    fn set(&self, matches: &[ScheduledMatch]) {
+        *self.known.lock().unwrap_or_else(|err| err.into_inner()) = matches
+            .iter()
+            .filter(|entry| entry.scheduled_ms.is_some())
+            .filter_map(|entry| crate::domain::qualification_number(&entry.label))
+            .collect();
+    }
+
+    fn has(&self, number: u32) -> bool {
+        self.known.lock().unwrap_or_else(|err| err.into_inner()).contains(&number)
+    }
+}
+
 impl Health {
+    fn fail(&self, detail: String) {
+        let mut observation = self.0.lock().unwrap_or_else(|err| err.into_inner());
+        observation.status.state = "ERROR";
+        observation.status.detail = Some(detail);
+    }
+
     fn set(&self, state: &'static str, detail: Option<&'static str>) {
         let mut observation = self.0.lock().unwrap_or_else(|err| err.into_inner());
         observation.status.state = state;
@@ -150,6 +199,10 @@ impl Health {
                 })
             })
             .ok();
+        if self.connected_since().is_none() {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok();
+            self.0.lock().unwrap_or_else(|err| err.into_inner()).since = now.map(|now| now.as_millis() as i64);
+        }
         let mut observation = self.0.lock().unwrap_or_else(|err| err.into_inner());
         observation.status = SourceStatus {
             state: "OK",
@@ -158,6 +211,11 @@ impl Health {
         };
         observation.valid_until = Instant::now().checked_add(valid_for);
         observation.stale_detail = stale_detail;
+    }
+
+    fn connected_since(&self) -> Option<i64> {
+        let connected = self.snapshot().state == "OK";
+        self.0.lock().unwrap_or_else(|err| err.into_inner()).since.filter(|_| connected)
     }
 
     fn snapshot(&self) -> SourceStatus {
@@ -183,10 +241,23 @@ pub struct SourcesHandle {
 }
 
 impl SourcesHandle {
+    pub fn simulated(since: i64) -> Self {
+        Self {
+            ftclive: Health(Arc::new(Mutex::new(Observation {
+                status: SourceStatus { state: "OK", as_of: crate::domain::utc_string(since), detail: None },
+                valid_until: None, stale_detail: "", since: Some(since),
+            }))),
+            ..Self::default()
+        }
+    }
+
     /// `{"ftclive": SourceStatus, "nexus": SourceStatus}`
     pub fn status(&self) -> Value {
         json!({"ftclive": self.ftclive.snapshot(), "nexus": self.nexus.snapshot()})
     }
+
+    /// Since when FTC Live sends messages without a cut (Unix ms); `None` = not connected.
+    pub fn ftclive_since(&self) -> Option<i64> { self.ftclive.connected_since() }
 }
 
 /// Starts the enabled adapters as tokio tasks. Never panics, never blocks the server;
@@ -194,29 +265,37 @@ impl SourcesHandle {
 pub fn spawn(config: SourcesConfig, tx: tokio::sync::mpsc::Sender<SourceEvent>) -> SourcesHandle {
     let handle = SourcesHandle::default();
     let runtime = Handle::try_current().ok();
+    for (health, problem) in [(&handle.ftclive, config.ftclive_problem), (&handle.nexus, config.nexus_problem)] {
+        if let Some(problem) = problem {
+            health.fail(problem);
+        }
+    }
+    let nexus_config = config.nexus.filter(|config| config.enabled);
+    let nexus_times = if nexus_config.is_some() { NexusTimes::expected() } else { NexusTimes::default() };
     if let Some(config) = config.ftclive.filter(|config| config.enabled) {
         let health = handle.ftclive.clone();
         if let Some(runtime) = &runtime {
             health.set("STALE", Some("Esperando conexión con FTC Live."));
             let tx = tx.clone();
+            let nexus_times = nexus_times.clone();
             runtime.spawn(async move {
                 tokio::select! {
                     _ = tx.closed() => {}
-                    _ = ftclive::run(config, &health, &tx) => {}
+                    _ = ftclive::run(config, nexus_times, &health, &tx) => {}
                 }
             });
         } else {
             health.set("ERROR", Some("El runtime de Tokio no está disponible."));
         }
     }
-    if let Some(config) = config.nexus.filter(|config| config.enabled) {
+    if let Some(config) = nexus_config {
         let health = handle.nexus.clone();
         if let Some(runtime) = &runtime {
             health.set("STALE", Some("Esperando datos de Nexus."));
             runtime.spawn(async move {
                 tokio::select! {
                     _ = tx.closed() => {}
-                    _ = nexus::run(config, &health, &tx) => {}
+                    _ = nexus::run(config, nexus_times, &health, &tx) => {}
                 }
             });
         } else {
@@ -226,12 +305,55 @@ pub fn spawn(config: SourcesConfig, tx: tokio::sync::mpsc::Sender<SourceEvent>) 
     handle
 }
 
-/// Reads `local_private/sources.json`; a missing or invalid file yields everything OFF.
+/// Reads `local_private/sources.json`. A missing file leaves both sources OFF; one that cannot be
+/// used says where the problem is, on screen and in the log, without repeating its contents.
 pub fn load_config(path: &std::path::Path) -> SourcesConfig {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    let config = match std::fs::read_to_string(path) {
+        Ok(text) => parse_config(&text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => SourcesConfig::default(),
+        Err(_) => SourcesConfig::unusable("No se pudo leer sources.json.".to_owned()),
+    };
+    for (source, problem) in [("FTC Live", &config.ftclive_problem), ("Nexus", &config.nexus_problem)] {
+        if let Some(problem) = problem {
+            eprintln!("{source}: {problem}");
+        }
+    }
+    config
+}
+
+impl SourcesConfig {
+    fn unusable(problem: String) -> Self {
+        Self { ftclive_problem: Some(problem.clone()), nexus_problem: Some(problem), ..Self::default() }
+    }
+}
+
+fn parse_config(text: &str) -> SourcesConfig {
+    let sections: Value = match serde_json::from_str(text) {
+        Ok(sections @ Value::Object(_)) => sections,
+        Ok(_) => return SourcesConfig::unusable("Un dato de esta fuente no es válido en sources.json.".into()),
+        Err(error) => {
+            return SourcesConfig::unusable(format!("sources.json está mal escrito en la línea {line}.", line = error.line()));
+        }
+    };
+    let (ftclive, ftclive_problem) = section(&sections["ftclive"], &["enabled", "base_url", "event_code"]);
+    let (nexus, nexus_problem) = section(&sections["nexus"], &["enabled", "event_key", "key_file"]);
+    SourcesConfig { ftclive, nexus, ftclive_problem, nexus_problem }
+}
+
+/// One source of the file: its configuration, or what is wrong with it. One bad section does not
+/// turn the other source off.
+fn section<T: DeserializeOwned>(value: &Value, required: &[&str]) -> (Option<T>, Option<String>) {
+    if value.is_null() {
+        return (None, None);
+    }
+    if let Ok(config) = serde_json::from_value(value.clone()) {
+        return (Some(config), None);
+    }
+    let missing = required.iter().find(|field| value.is_object() && value.get(field).is_none());
+    (None, Some(match missing {
+        Some(field) => format!("Falta «{field}» en sources.json."),
+        None => "Un dato de esta fuente no es válido en sources.json.".to_owned(),
+    }))
 }
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);

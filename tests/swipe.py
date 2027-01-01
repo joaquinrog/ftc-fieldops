@@ -60,7 +60,7 @@ with tempfile.TemporaryDirectory() as folder:
         errors = []
         with sync_playwright() as p:
             browser = p.chromium.launch()
-            ctx = browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+            ctx = browser.new_context(locale="es-MX", viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
             page = ctx.new_page()
             page.on("pageerror", lambda e: errors.append(str(e)))
             page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)

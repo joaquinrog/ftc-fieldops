@@ -9,7 +9,7 @@ use tokio::{
 };
 
 use super::{
-    Health, HttpFailure, NexusConfig, ScheduledMatch, SourceEvent, base_url, endpoint, epoch_ms,
+    Health, HttpFailure, NexusConfig, NexusTimes, ScheduledMatch, SourceEvent, base_url, endpoint, epoch_ms,
     get_json, http_client, read_key,
 };
 
@@ -167,7 +167,7 @@ impl Poller {
     }
 }
 
-pub(super) async fn run(config: NexusConfig, health: &Health, tx: &mpsc::Sender<SourceEvent>) {
+pub(super) async fn run(config: NexusConfig, times: NexusTimes, health: &Health, tx: &mpsc::Sender<SourceEvent>) {
     let poller = match tokio::task::spawn_blocking(move || Poller::new(config)).await {
         Ok(Ok(poller)) => poller,
         Ok(Err(detail)) => return health.set("ERROR", Some(detail)),
@@ -191,6 +191,7 @@ pub(super) async fn run(config: NexusConfig, health: &Health, tx: &mpsc::Sender<
                 }
                 if last_schedule.as_ref() != Some(&matches) {
                     last_schedule = Some(matches.clone());
+                    times.set(&matches);
                     if tx
                         .send(SourceEvent::Schedule {
                             matches,

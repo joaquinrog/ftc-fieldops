@@ -56,6 +56,9 @@ jobs:
         if: runner.os != 'Windows'
         run: python tests/smoke.py
       - name: Translations
-        run: python tests/test_i18n.py
+        run: |
+          python tests/test_i18n.py
+          python tests/test_terminal_messages.py
+          python tests/test_docs.py
       - name: FTC Events tool
         run: python -m tests.test_ftcevents

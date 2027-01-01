@@ -80,6 +80,9 @@ def make_svg_qr(url: str) -> str:
 class MockState:
     def __init__(self, initial_scenario: str = "pending", freeze_time: bool = False):
         self.lock = threading.Lock()
+        self.cycle = {"now": 0, "fields": [], "rows": [], "usual_ms": None, "summary": None}
+        self.actions = []
+        self.cycle_requests = []
         self.base_fixture = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
         self.freeze_time = freeze_time
         self.base_wall = dt.datetime.now(dt.timezone.utc)
@@ -111,31 +114,7 @@ class MockState:
         self.base_sim = parse_iso(self.base_fixture["server_time"])
 
         f1 = self.data["fields"][0]
-        if name == "move":
-            # Mockup 2: Alianza roja ready, BLUE 2 has move_to BLUE 2, reset complete
-            f1["current"]["created_at"] = "2026-11-28T22:57:51.000Z"  # 04:20
-            s_r2 = f1["current"]["stations"][1]
-            s_r2["not_arrived"] = False
-            s_r2["not_arrived_since"] = None
-            for it in s_r2["items"]:
-                it["state"] = "OK"
-            s_r2["alerts"] = []
-
-            s_b1 = f1["current"]["stations"][2]
-            s_b1["items"][1]["state"] = "OK"
-            s_b1["alerts"] = []
-
-            s_b2 = f1["current"]["stations"][3]
-            s_b2["move_to"] = "BLUE 2"
-            s_b2["alerts"] = ["WRONG_STATION"]
-            f1["issues"] = []
-
-            for it in f1["current"]["field_reset"]["items"]:
-                it["state"] = "OK"
-            f1["current"]["field_reset"]["done_by"] = "Field Supervisor"
-            f1["current"]["field_reset"]["at"] = "2026-11-28T23:02:00.000Z"
-
-        elif name == "ready":
+        if name == "ready":
             # Mockup 3: All 4 stations READY, field reset complete, schedule ON_TIME
             f1["current"]["created_at"] = "2026-11-28T22:57:09.000Z"  # 05:02
             f1["schedule"] = {"state": "ON_TIME", "delta_min": 0, "scheduled_at": "2026-11-28T23:02:00.000Z", "source": "NEXUS"}
@@ -143,7 +122,6 @@ class MockState:
             for st in f1["current"]["stations"]:
                 st["not_arrived"] = False
                 st["not_arrived_since"] = None
-                st["move_to"] = None
                 st["alerts"] = []
                 for it in st["items"]:
                     it["state"] = "OK"
@@ -257,8 +235,6 @@ class MockState:
                     if st.get("not_arrived") and st.get("not_arrived_since"):
                         if (now_dt - parse_iso(st["not_arrived_since"])).total_seconds() > 120:
                             alerts.append("NOT_ARRIVED_LONG")
-                    if st.get("move_to"):
-                        alerts.append("WRONG_STATION")
                     st["alerts"] = alerts
 
                 red_ready = all(cur["stations"][i]["status"] in ("READY", "NO_PARTICIPA") for i in (0, 1))
@@ -350,6 +326,23 @@ class MockState:
                 self.seen_requests[req_id] = res
             return 200, res
 
+        self.actions.append({"kind": kind, "role": role, "data": data})
+
+        if kind == "teams_in":
+            if role not in ("FTA", "FTAA"):
+                return 403, {"error": "Acción fuera de tu rol"}
+            f["current"]["teams_in_at"] = now_s if data["on"] else None
+            return bump()
+
+        if kind == "delay_reason":
+            if role != "FTA":
+                return 403, {"error": "Acción fuera de tu rol"}
+            for entry in self.cycle["fields"]:
+                for part in (entry["cycle"] or {"parts": []})["parts"]:
+                    if part["part"] == data["part"] and part["attempt"] == data["attempt"]:
+                        part["reason"] = data["reason"]
+            return bump()
+
         if kind == "check_item":
             if role not in ("FTA", "FTAA"):
                 return 403, {"error": "Sin permiso para marcar ítems."}
@@ -375,10 +368,6 @@ class MockState:
             elif flag == "ARRIVED":
                 st["not_arrived"] = False
                 st["not_arrived_since"] = None
-            elif flag == "WRONG_STATION":
-                st["move_to"] = data.get("move_to")
-            elif flag == "CLEAR_WRONG":
-                st["move_to"] = None
             return bump()
 
         if kind == "station_bypass":
@@ -590,7 +579,6 @@ class MockState:
                         "issue": None,
                         "not_arrived": False,
                         "not_arrived_since": None,
-                        "move_to": None,
                         "alerts": [],
                         "notes": [],
                         "bypass": False,
@@ -706,6 +694,8 @@ def make_handler(state: MockState, origin: str):
                 return self.send_file(WEB_DIR / path.lstrip("/"), "application/javascript; charset=utf-8")
             if path == "/style.css":
                 return self.send_file(WEB_DIR / "style.css", "text/css; charset=utf-8")
+            if path == "/manifest.webmanifest":
+                return self.send_file(WEB_DIR / "manifest.webmanifest", "application/manifest+json")
             if path.startswith("/fonts/"):
                 fname = Path(path).name
                 return self.send_file(WEB_DIR / "fonts" / fname, "font/woff2")
@@ -749,6 +739,20 @@ def make_handler(state: MockState, origin: str):
                     self.wfile.write(svg)
                     return
 
+                if path.startswith("/api/v1/cycle/"):
+                    state.cycle_requests.append(actor["role"])
+                    if actor["role"] != "FTA":
+                        return self.send_json(403, {"error": "Acción fuera de tu rol"})
+                    return self.send_json(200, state.cycle)
+
+                if path.startswith("/api/v1/export/") and actor["role"] == "FTA":
+                    event = {"name": state.data["name"], "scratch": state.data.get("scratch", []), "pit_issues": [], "fields": [
+                        {"id": f["id"], "name": f["name"], "attempts": [], "issues": f.get("issues", [])} for f in state.data["fields"]]}
+                    return self.send_json(200, {"schema_version": 1, "mode": state.data["mode"], "event": event})
+
+                if path == "/__log":
+                    return self.send_json(200, {"actions": state.actions, "cycle_requests": state.cycle_requests})
+
                 if path.startswith("/api/v1/event/"):
                     if state.fail_polls:
                         return self.send_json(503, {"error": "Sin conexión (simulado)."})
@@ -772,6 +776,10 @@ def make_handler(state: MockState, origin: str):
                 body = json.loads(raw.decode("utf-8"))
             except Exception:
                 body = {}
+
+            if path == "/__cycle":
+                state.cycle = body
+                return self.send_json(200, {"ok": True})
 
             if path == "/__nexus_problem":
                 with state.lock:
@@ -821,7 +829,7 @@ def main():
     parser = argparse.ArgumentParser(description="FTC FieldOps mock server (API v2.2)")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--state", default="pending", choices=["pending", "move", "ready", "match", "stale", "fs_home", "session_open"])
+    parser.add_argument("--state", default="pending", choices=["pending", "ready", "match", "stale", "fs_home", "session_open"])
     parser.add_argument("--freeze-time", action="store_true", help="Keep server_time frozen at fixture timestamp")
     args = parser.parse_args()
 

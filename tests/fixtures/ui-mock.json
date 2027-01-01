@@ -253,7 +253,7 @@
         "stations": [
           {
             "station": "RED 1",
-            "team": "23456",
+            "team": "70103",
             "items": [
               { "id": "cables", "label": "Cables, seguridad y sin enredos", "state": "OK", "by": "Ana", "at": "2026-11-28T23:00:10.000Z" },
               { "id": "hubs", "label": "LEDs Control y Expansion Hub", "state": "OK", "by": "Ana", "at": "2026-11-28T23:00:15.000Z" },
@@ -266,14 +266,13 @@
             "issue": null,
             "not_arrived": false,
             "not_arrived_since": null,
-            "move_to": null,
             "alerts": [],
             "notes": [],
             "bypass": false
           },
           {
             "station": "RED 2",
-            "team": "31415",
+            "team": "70106",
             "items": [
               { "id": "cables", "label": "Cables, seguridad y sin enredos", "state": "PENDING" },
               { "id": "hubs", "label": "LEDs Control y Expansion Hub", "state": "PENDING" },
@@ -286,14 +285,13 @@
             "issue": null,
             "not_arrived": true,
             "not_arrived_since": "2026-11-28T23:00:01.000Z",
-            "move_to": null,
             "alerts": ["FIRST_TIME", "NOT_ARRIVED_LONG"],
             "notes": [],
             "bypass": false
           },
           {
             "station": "BLUE 1",
-            "team": "27182",
+            "team": "70105",
             "items": [
               { "id": "cables", "label": "Cables, seguridad y sin enredos", "state": "OK", "by": "Ana", "at": "2026-11-28T23:00:41.000Z" },
               { "id": "hubs", "label": "LEDs Control y Expansion Hub", "state": "PENDING" },
@@ -306,7 +304,6 @@
             "issue": null,
             "not_arrived": false,
             "not_arrived_since": null,
-            "move_to": null,
             "alerts": ["NOTE"],
             "notes": [
               { "at": "2026-11-28T21:10:00.000Z", "text": "Q4: desconexión por cable USB del DS flojo." }
@@ -315,7 +312,7 @@
           },
           {
             "station": "BLUE 2",
-            "team": "16180",
+            "team": "70107",
             "items": [
               { "id": "cables", "label": "Cables, seguridad y sin enredos", "state": "OK" },
               { "id": "hubs", "label": "LEDs Control y Expansion Hub", "state": "OK" },
@@ -331,7 +328,6 @@
             },
             "not_arrived": false,
             "not_arrived_since": null,
-            "move_to": null,
             "alerts": ["TRIAGE_LONG", "UNINSPECTED"],
             "notes": [],
             "bypass": false
@@ -343,7 +339,7 @@
           "id": "iss_1",
           "attempt": "att_q12",
           "station": 3,
-          "team": "16180",
+          "team": "70107",
           "category": "CSA",
           "nexus_ref": null,
           "closed": false,
@@ -459,7 +455,7 @@
         "stations": [
           {
             "station": "RED 1",
-            "team": "11111",
+            "team": "70101",
             "items": [
               { "id": "cables", "label": "Cables, seguridad y sin enredos", "state": "OK" },
               { "id": "hubs", "label": "LEDs Control y Expansion Hub", "state": "OK" },
@@ -472,14 +468,13 @@
             "issue": null,
             "not_arrived": false,
             "not_arrived_since": null,
-            "move_to": null,
             "alerts": [],
             "notes": [],
             "bypass": false
           },
           {
             "station": "RED 2",
-            "team": "22222",
+            "team": "70102",
             "items": [
               { "id": "cables", "label": "Cables, seguridad y sin enredos", "state": "OK" },
               { "id": "hubs", "label": "LEDs Control y Expansion Hub", "state": "OK" },
@@ -492,7 +487,6 @@
             "issue": null,
             "not_arrived": false,
             "not_arrived_since": null,
-            "move_to": null,
             "alerts": [],
             "notes": [],
             "bypass": false
@@ -512,14 +506,13 @@
             "issue": null,
             "not_arrived": false,
             "not_arrived_since": null,
-            "move_to": null,
             "alerts": [],
             "notes": [],
             "bypass": true
           },
           {
             "station": "BLUE 2",
-            "team": "44444",
+            "team": "70104",
             "items": [
               { "id": "cables", "label": "Cables, seguridad y sin enredos", "state": "OK" },
               { "id": "hubs", "label": "LEDs Control y Expansion Hub", "state": "OK" },
@@ -532,7 +525,6 @@
             "issue": null,
             "not_arrived": false,
             "not_arrived_since": null,
-            "move_to": null,
             "alerts": [],
             "notes": [],
             "bypass": false
@@ -584,14 +576,14 @@
       "at": "2026-11-28T21:10:00.000Z",
       "source": "MANUAL",
       "text": "Q4: desconexión por cable USB del DS flojo.",
-      "team": "27182"
+      "team": "70105"
     },
     {
       "actor": { "id": "operator", "name": "FTA", "role": "FTA", "event": null },
       "at": "2026-11-28T22:59:00.000Z",
       "source": "MANUAL",
       "text": "DS reinicia la app al conectar; revisar versión en pits.",
-      "team": "16180"
+      "team": "70107"
     }
   ]
 }

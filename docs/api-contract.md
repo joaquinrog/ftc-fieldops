@@ -1,8 +1,7 @@
 # Contract · FTC FieldOps API v2 (first named Ready Check; fixed 27-nov-2026)
 
-Source of truth for WP1 (backend), WP2 (UI), WP3 (sources) and P4 (integration).
-If a WP needs to change this file, it stops and asks the integrator. Example data: `tests/fixtures/event-v2.json`.
-Code in English; UI copy in Spanish and English (`web/i18n.js`; FIRST terms stay in English: FIELD, MATCH, Head Referee, etc.).
+The contract between the server and the web interface. Example data: `tests/fixtures/event-v2.json`. [Leer en español](api-contract.es.md).
+Code is in English; the interface is in Spanish and English (`web/i18n.js`), and FIRST terms stay in English: FIELD, MATCH, Head Referee, etc. The server sends its texts in Spanish and the interface translates them.
 
 ## 1. Roles and access
 | Role (JSON) | Who | Can do |
@@ -34,6 +33,7 @@ Code in English; UI copy in Spanish and English (`web/i18n.js`; FIRST terms stay
 | `GET /api/v1/event/{id}?since=R:E` | snapshot v2 (§4); **304 Not Modified, empty body** when `revision == R` and `external_revision == E` (§7) |
 | `POST /api/v1/action` | §5 |
 | `GET /api/v1/qr/{user}` | §1 |
+| `GET /api/v1/cycle/{id}` | §10, FTA only |
 | `GET /api/v1/users`, `/health`, `/bundle`, `/export`, `/profiles` | as today |
 
 The web layer is exactly these files: `web/index.html`, `web/app.js`, `web/style.css`, `web/fonts/*.woff2` (the 5 above). No other files, no build step, no CDN, no inline `<script>`/`<style>`/`style=""` (CSP `default-src 'self'`). Setting `el.style.x` from JS is fine.
@@ -72,7 +72,7 @@ Everything marked *derived* is computed by the server at read time (`Event::view
       "stations": [               // always 4, order RED 1, RED 2, BLUE 1, BLUE 2
         {
           "station": "RED 1",     // derived label
-          "team": "12345" | null,
+          "team": "70101" | null,
           "items": [{"id":"cables","label":"…","state":"OK"|"NA"|"PENDING"}],  // one per short-checklist item
           "status": "READY" | "PENDING" | "ISSUE" | "NO_PARTICIPA",          // derived (§4.1)
           "first_pending": "LEDs Control y Expansion Hub" | null,             // derived: label of first PENDING item
@@ -84,14 +84,14 @@ Everything marked *derived* is computed by the server at read time (`Event::view
         }, …
       ]
     },
-    "issues": [ … as today … ]   // VIEWER/HR: without observations/nexus_ref (as today)
+    "issues": [ … ]               // VIEWER/HR: without observations/nexus_ref
   }],
   "external": {                   // derived from SourcesHandle
     "ftclive": {"state":"OK"|"STALE"|"OFF"|"ERROR","as_of":"…"|null,"detail":null},
     "nexus":   {"state":"…","as_of":null,"detail":null,
                 "now_queuing": "Q14" | null, "on_deck": ["Q15"]}
   },
-  "scratch": [ … FTA only, as today; each note may carry "team" … ]
+  "scratch": [ … ]                // FTA only; each note may carry "team"
 }
 ```
 `attempts[]` history is no longer sent to clients (only `current`); export still has everything.
@@ -118,7 +118,7 @@ Envelope unchanged: `{kind, event, revision, request_id, data}`; optimistic `rev
 New/changed `kind`s:
 | kind | data | rule |
 |---|---|---|
-| `attempt` | `{field, label, teams:[4], source?}` | as today; `source` defaults `MANUAL`; only the system actor may send `FTC_LIVE`. Items start as PENDING copies of the current short checklist. |
+| `attempt` | `{field, label, teams:[4], source?}` | as today; `source` defaults `MANUAL`; only the system actor may send `FTC_LIVE`. Items start as PENDING copies of the current short checklist. On reconnect the system actor adds `in_play: true` for a MATCH still in play while the next one is loaded: it is added only if missing, and never becomes `current`. |
 | `check_item` | `{field, attempt, station:0-3, item, state:"OK"\|"NA"\|"PENDING"}` | attempt must be current else 409 |
 | `station_issue` | `{field, attempt, station, category, text}` | creates an Issue (same as `exception` with a station). `category` ∈ `REINSPECTION` (RI) \| `FIELD_DAMAGE` \| `ELECTRICAL` \| `CSA` \| `OTHER`; `station` may be null only for `FIELD_DAMAGE`. Issue JSON gains `category` (v1 issues default `OTHER`). `resolve` closes it. |
 | `station_bypass` | `{field, attempt, station, on:bool}` | FTA only. Records observation. |
@@ -130,18 +130,18 @@ New/changed `kind`s:
 | `ownership` | as today | + HR role may send RETURN_ACCEPTED / RETURN_DECLINED |
 `readiness` and `exception` keep working for v1 compatibility.
 
-System actor: id `system:ftclive`, role FTA, never has a key; used only in-process by P4 wiring via `Store::system_action(event_id, Action)`.
+System actor: id `system:ftclive`, role FTA, never has a key; used only inside the server, through `Store::system_action`.
 
-## 6. Sources interface (WP3 ↔ P4)
-Fixed in `src/sources/mod.rs` (P0 stub). WP3 must keep these signatures:
-`load_config(&Path) -> SourcesConfig`, `spawn(SourcesConfig, mpsc::Sender<SourceEvent>) -> SourcesHandle`, `SourcesHandle::status() -> Value`, plus `SourceEvent` variants as declared. WP3 may add a `queue()`/`inspection()` accessor on the handle if needed; adding is fine, changing is not.
-P4 maps `field: Some(n)` → the event FIELD whose name ends in ` n` (e.g. "FIELD 1").
+## 6. Sources interface
+In `src/sources/mod.rs`:
+`load_config(&Path) -> SourcesConfig`, `spawn(SourcesConfig, mpsc::Sender<SourceEvent>) -> SourcesHandle`, `SourcesHandle::status() -> Value`, plus `SourceEvent` variants as declared.
+The server maps `field: Some(n)` → the event FIELD whose name ends in ` n` (e.g. "FIELD 1").
 
 ## 7. Sync
 Clients poll every 1 s with `?since=<revision>:<external_revision>`; server answers 304 if both equal. (Format: `since=41:7`.)
 
 ## 8. Default checklist text (v2.1, 27-nov, from the FTA review)
-Items carry `detail` (shown behind «+ Detalles») and `ref` (source). Defaults:
+Items carry `detail` (shown behind «+ Detalles») and `ref` (source). They are stored in Spanish; their English versions are in `web/i18n.js`. Defaults:
 - short `cables` «Cables, seguridad y sin enredos» · detail: busca problemas obvios de seguridad, enredos o cables desconectados · ref: Field Operations Guide v26-27.1 p. 15, paso 5.
 - short `hubs` «LEDs Control y Expansion Hub» · detail: OK = verde fijo con parpadeos azules cada ~5 s (n.º de parpadeos = dirección del Hub, de fábrica 2), en Control Hub y Expansion Hub si existe. No listo: azul fijo (espera comunicación con el DS; > 30 s ver troubleshooting), azul parpadeando (keep alive perdido), naranja parpadeando (batería < 7 V o Expansion Hub solo con USB). N/A solo si no aplica (p. ej. sin Expansion Hub: evalúa el Control Hub). · ref: Field Operations Guide v26-27.1 p. 15, paso 6; FTC Control System Troubleshooting Guide (2026-09-29) p. 70 «LED Blink Codes».
 - short `preload` «Precarga» · detail: cuando aplica, confirmar que precargaron los scoring elements permitidos; N/A si el equipo no precarga · ref: Field Operations Guide v26-27.1 p. 15, paso 7.
@@ -168,14 +168,14 @@ Action `field_reset {field, attempt, item?, state}`: without `item` sets all. Al
 **Banner rule change:** `LISTO_PARA_HANDOFF` requires both alliances READY **and** `field_reset.complete`.
 
 ### 9.4 Station flags
-Stored per station: `not_arrived: bool`, `not_arrived_since: ts|null`, `move_to: "RED 1"|"RED 2"|"BLUE 1"|"BLUE 2"|null`.
-Action `station_flag {field, attempt, station, flag: "NOT_ARRIVED"|"ARRIVED"|"WRONG_STATION"|"CLEAR_WRONG", move_to?}` (FTA, FTAA delegate).
+Stored per station: `not_arrived: bool` and `not_arrived_since: ts|null`.
+Action `station_flag {field, attempt, station, flag: "NOT_ARRIVED"|"ARRIVED"}` (FTA, FTAA delegate).
 Status order (§4.1 updated): `NO_PARTICIPA` > `NOT_ARRIVED` > `ISSUE` > `READY` > `PENDING`. NOT_ARRIVED counts as not ready.
-Alerts add `NOT_ARRIVED_LONG` (> 120 s) and `WRONG_STATION`.
+Alerts add `NOT_ARRIVED_LONG` (> 120 s).
 
 ### 9.5 MATCH timer
-Attempt adds `match_started_at: ts|null` and `match_ended_at`. Set by FTC Live (`match_state STARTED/POSTED/ABORTED`, system) or manually: action `match_start {field}` / `match_end {field}` (FTA, HR).
-Event settings: `match_timing {auto_s:30, transition_s:8, teleop_s:120}` (Competition Manual TU09 §10.1, tabla 9-1) and `timer_mode: "PHASE"|"ELAPSED"` (default PHASE). Clients compute phase from `server_time - match_started_at`: AUTO 0–30 s, TRANSICIÓN 30–38 s, TELEOP 38–158 s (countdown 2:00→0:00, cues at 1:00 «FLOWER Ownership Unlocked» and 0:20), then FIN.
+Attempt adds `match_started_at: ts|null` and `match_ended_at`. Set by FTC Live (`match_state STARTED/POSTED/ABORTED`, system) or manually: action `match_start {field}` / `match_end {field}` (FTA, HR). `match_end` and `ownership ROBOTS_RELEASED` end the MATCH in play, even with the next one already loaded.
+Event settings: `match_timing {auto_s:30, transition_s:8, teleop_s:120}` (Competition Manual TU09 §10.1, table 9-1) and `timer_mode: "PHASE"|"ELAPSED"` (default PHASE). Clients compute phase from `server_time - match_started_at`: AUTO 0–30 s, TRANSICIÓN 30–38 s, TELEOP 38–158 s (countdown 2:00→0:00, cues at 1:00 «FLOWER Ownership Unlocked» and 0:20), then FIN.
 
 ### 9.6 Field-level alerts (derived) `fields[].alerts[]`
 - `OTHER_FIELD_IN_MATCH`: another field has `match_started_at` and no `match_ended_at`.
@@ -199,3 +199,48 @@ Action `event_settings {links?:{scoring_url, nexus_url}, timer_mode?, match_timi
 - FTA acts for FTAA: already allowed (FTA can do every action).
 
 > v2.2 note: the server CSP is now `default-src 'self'; img-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'` so the QR can be shown from a blob URL.
+
+## 10. v0.2 · Pace of the cycle (ADR-004)
+Additive. The cycle goes from the START of one MATCH to the START of the next one of the event, in five parts: `REVIEW`, `RESET`, `ENTRY`, `CHECKLIST`, `START`.
+
+### 10.1 `GET /api/v1/cycle/{id}`
+FTA only; every other role gets **403**. Nothing of it is in the snapshot of any role. Times are Unix ms. The web asks every 2 s.
+```jsonc
+{
+  "now": 1798677027847, "revision": 41,
+  "usual_ms": 505000 | null,        // median cycle of the day, breaks aside
+  "fields": [{"id": "f1", "name": "FIELD 1", "cycle": { … } | null}],   // running now; null before the first MATCH
+  "rows": [ { … } ],                // closed cycles, oldest first, same shape
+  "summary": {                      // only cycles with mode TARGETS
+    "cycles": 26, "over_plan_ms": 3101000,
+    "parts": [{"part": "REVIEW", "measured": 26, "late": 19, "over_ms": 0, "over_median_ms": null, "over_max_ms": null}, …],
+    "reasons": {"REFEREES": 3, "NONE": 16}
+  }
+}
+```
+One cycle:
+| Field | Meaning |
+|---|---|
+| `mode` | `TARGETS` measured against the plan · `TIMES` no targets (practice, playoffs, no plan, MATCH out of order) · `WAITING` another FIELD goes first · `BREAK` · `ABORTED` · `NO_DATA` FTC Live not connected |
+| `after`, `label` | MATCH that began the cycle and the next one (`null` while unknown) |
+| `began`, `started`, `plan`, `due`, `estimate` | first START of `after`; START of `label`; planned cycle in ms; START that can be asked for; expected START |
+| `missing`, `reset_unmarked` | first part still open; all ready but nobody marked the reset |
+| `rest_until` | end of the T406 rest of a team of the next MATCH |
+| `alarm` | the expected START is more than 3 min after `due` |
+| `restarted`, `score_changed` | `after` was started again / its score was committed again after posting |
+| `parts[]` | `{part, state, begin, end, limit, target, times_today, in_a_row, reason, attempt, field}`; `state` ∈ `PENDING`, `RUNNING`, `LATE`, `DONE`, `DONE_LATE`, `NO_DATA`; late from `limit` on |
+
+### 10.2 Actions
+| kind | data | rule |
+|---|---|---|
+| `teams_in` | `{field, attempt, on:bool}` | FTA or the FTAA of that FIELD; current attempt. The first tap keeps its time; `false` clears it |
+| `delay_reason` | `{field, attempt, part, reason\|null}` | FTA only; any attempt of the event. `reason` ∈ `REFEREES`, `SCORING`, `SYSTEM`, `FIELD`, `ROBOT`, `OTHER` |
+
+### 10.3 Changes to earlier sections
+- `current.teams_in_at: ts|null`, only for FTA and FTAA.
+- `CYCLE_LONG`, `HANDOFF_SLOW` and `HR_LONG` (§9.6) are sent only to the FTA, and only while the cycle cannot be measured (no plan or no FTC Live).
+- A `MATCH_COMMIT` after `POSTED` is a score change: the MATCH stays `POSTED`.
+- §9.7: the planned time comes from Nexus, then from FTC Live, then from `schedule_manual`. If Nexus did not give them, the app asks FTC Live for the times of the loaded MATCH and the next one (`matches/{n}/`, `scheduledTime`), if at least 10 of its 30 requests per 5 minutes are left.
+- When FTC Live reconnects with several unplayed MATCHES in its active list, the app keeps the one it already had loaded or that was aborted.
+- FTC Live sends `MATCH_LOAD` of an aborted MATCH, but nothing when it starts again and the next one, loaded before the ABORT, is the loaded one once more. On that `STARTED` the app makes it `current` again, with the marks it had.
+- A mistake in `sources.json` turns off only that source and shows as its `ERROR`; invalid JSON turns off both and shows the line. The values of the file are never shown.

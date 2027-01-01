@@ -1,7 +1,9 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use crate::cycle;
 
 pub type Failure = (u16, &'static str);
 pub const BAD: Failure = (400, "Datos inválidos");
@@ -39,7 +41,7 @@ impl Actor {
                 action.kind.as_str(),
                 "attempt" | "attempt_edit" | "readiness" | "exception" | "check_item" | "station_issue"
                     | "session_check" | "session_reset" | "observe" | "resolve" | "ownership" | "photo_add"
-                    | "field_reset" | "station_flag"
+                    | "field_reset" | "station_flag" | "teams_in"
             ),
             Role::Hr => matches!(action.kind.as_str(), "match_start" | "match_end")
                 || (action.kind == "ownership"
@@ -63,6 +65,8 @@ pub struct ViewContext {
     pub uninspected: Vec<String>,
     pub now: String,
     pub schedule: Vec<ScheduledMatch>,
+    /// Since when FTC Live is connected without a cut (Unix ms).
+    pub ftclive_since: Option<i64>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -154,9 +158,45 @@ struct Attempt {
     match_started_at: Option<String>,
     #[serde(default)]
     match_ended_at: Option<String>,
+    /// Its run is over or on its way: it is not handed off again unless it is loaded or aborted.
+    #[serde(default)]
+    played: bool,
+    #[serde(flatten)]
+    times: CycleTimes,
 }
 
-#[derive(Serialize, Deserialize, PartialEq, Eq)]
+/// Moments of a MATCH that the cycle pace needs. Missing in events recorded before v0.2.0.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct CycleTimes {
+    /// Planned START as the source had it when the MATCH was loaded or started.
+    scheduled_ms: Option<i64>,
+    /// First START, kept when the MATCH is started again.
+    first_started_at: Option<String>,
+    /// The FIELD was free after this MATCH: the HR's tap or the first POST, whichever came first.
+    free_at: Option<String>,
+    /// First MATCH_POST of this run.
+    posted_at: Option<String>,
+    /// Last MATCH_COMMIT received after the POST: the score was edited.
+    score_changed_at: Option<String>,
+    teams_in_at: Option<String>,
+    first_check_at: Option<String>,
+    /// The four stations are ready (or take no part) since this moment.
+    ready_at: Option<String>,
+    handoff_at: Option<String>,
+    /// Why a part of the cycle was late, as marked by the FTA.
+    delay_reasons: BTreeMap<CyclePart, DelayReason>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CyclePart { Review, Reset, Entry, Checklist, Start }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum DelayReason { Referees, Scoring, System, Field, Robot, Other }
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct LoadedMatch {
     label: String,
     teams: [Option<String>; 4],
@@ -174,11 +214,59 @@ impl Attempt {
         self.match_started_at.is_some() && self.match_ended_at.is_none()
     }
 
+    fn waits_handoff(&self) -> bool { self.field_reset.complete() && !self.played }
+
     fn start(&mut self, at: &str) {
         if self.match_started_at.is_none()
             && self.match_ended_at.as_deref().is_none_or(|end| at <= end)
         {
             self.match_started_at = Some(at.into());
+            self.times.first_started_at.get_or_insert_with(|| at.into());
+        }
+    }
+
+    /// This MATCH as the pace of the cycle sees it.
+    fn pace(&self, field: usize) -> cycle::Match {
+        let ms = |moment: &Option<String>| moment.as_deref().and_then(utc_millis);
+        let times = &self.times;
+        let last_start = ms(&self.match_started_at);
+        cycle::Match {
+            field,
+            attempt: self.id.clone(),
+            label: self.label.clone(),
+            number: qualification_number(&self.label),
+            teams: self.stations.iter().filter_map(|station| station.team.clone()).collect(),
+            scheduled: times.scheduled_ms,
+            first_start: ms(&times.first_started_at).or(last_start),
+            last_start: last_start.filter(|_| !matches!(self.match_state, Some(MatchState::Aborted))),
+            free: ms(&times.free_at),
+            posted: ms(&times.posted_at),
+            reset: ms(&self.field_reset.at),
+            teams_in: ms(&times.teams_in_at),
+            first_check: ms(&times.first_check_at),
+            ready: ms(&times.ready_at),
+            handoff: ms(&times.handoff_at),
+            score_changed: times.score_changed_at.is_some(),
+            reasons: times.delay_reasons.clone(),
+        }
+    }
+
+    /// The HR lets the teams collect their robots. A tap before the MATCH is over frees nothing.
+    fn release(&mut self, at: &str, play_ms: i64) {
+        const EARLY_MS: i64 = 20_000;
+        let started = self.match_started_at.as_deref().and_then(utc_millis);
+        if started.zip(utc_millis(at)).is_some_and(|(start, now)| now >= start + play_ms - EARLY_MS) {
+            self.times.free_at.get_or_insert_with(|| at.into());
+        }
+    }
+
+    /// Keeps the first check of a robot until the START; undoing the only one forgets it.
+    fn note_check(&mut self, at: &str) {
+        if self.match_started_at.is_some() { return; }
+        if self.stations.iter().flat_map(|station| &station.items).any(|item| item.state != ItemState::Pending) {
+            self.times.first_check_at.get_or_insert_with(|| at.into());
+        } else {
+            self.times.first_check_at = None;
         }
     }
 
@@ -234,7 +322,6 @@ struct StoredStation {
 struct StationFlags {
     not_arrived: bool,
     not_arrived_since: Option<String>,
-    move_to: Option<String>,
     /// Practice fill-in: the team FTC Live scheduled here before the FTAA swapped it.
     swapped_from: Option<String>,
 }
@@ -250,12 +337,6 @@ impl StationFlags {
                 self.not_arrived = false;
                 self.not_arrived_since = None;
             }
-            Some("WRONG_STATION") => {
-                let destination = data["move_to"].as_str()
-                    .filter(|label| STATION_LABELS.contains(label)).ok_or(BAD)?;
-                self.move_to = Some(destination.into());
-            }
-            Some("CLEAR_WRONG") => self.move_to = None,
             _ => return Err(BAD),
         }
         Ok(())
@@ -702,6 +783,17 @@ struct ManualSchedule {
     cycle_min: f64,
 }
 
+impl ManualSchedule {
+    /// Planned START of Qualification `number` on the local day of `day_of`.
+    fn start_of(&self, number: u32, day_of: i64, zone: &LocalZone) -> Option<i64> {
+        let elapsed = f64::from(number.checked_sub(1)?) * self.cycle_min * 60_000.0;
+        let midnight = (day_of + zone.offset(day_of)).div_euclid(DAY_MS) * DAY_MS;
+        let local = midnight.checked_add(parse_clock(&self.quals_start)? * 60_000)?
+            .checked_add(elapsed.round() as i64)?;
+        zone.local_to_utc(local)
+    }
+}
+
 impl EventSettings {
     fn edited(&self, data: &Value) -> Result<Self, Failure> {
         let mut settings = self.clone();
@@ -754,12 +846,7 @@ fn event_link(value: &Value) -> Result<Option<String>, Failure> {
     let url = value.as_str().map(str::trim).filter(|url| url.len() <= 300).ok_or(BAD)?;
     // A bare host such as "192.168.1.37" is what people type for the Scoring System.
     let url = if url.contains("://") { url.to_string() } else { format!("http://{url}") };
-    let parsed = reqwest::Url::parse(&url).map_err(|_| BAD)?;
-    if !matches!(parsed.scheme(), "http" | "https") || !parsed.has_host()
-        || !parsed.username().is_empty() || parsed.password().is_some()
-    {
-        return Err(BAD);
-    }
+    if !crate::valid_event_url(&url) { return Err(BAD); }
     Ok(Some(url))
 }
 
@@ -812,6 +899,70 @@ impl Event {
                 attempt.created_revision = *revision;
             }
         }
+    }
+
+    /// Pace of the cycle, for the FTA only: the running one of each FIELD, the closed ones and their sums.
+    pub fn cycle(&self, ctx: &ViewContext) -> Value {
+        let Some(now) = utc_millis(&ctx.now) else { return json!({"fields":[],"rows":[]}) };
+        self.with_pace(ctx, now, |pace| {
+            let rows = cycle::history(pace);
+            let fields: Vec<_> = self.fields.iter().zip(cycle::live(pace))
+                .map(|(field, cycle)| json!({"id":field.id,"name":field.name,"cycle":cycle})).collect();
+            json!({
+                "now":now,"revision":self.revision,"fields":fields,"usual_ms":cycle::usual(pace, &rows),
+                "summary":cycle::summary(&rows),"rows":rows,
+            })
+        })
+    }
+
+    fn with_pace<T>(&self, ctx: &ViewContext, now: i64, answer: impl Fn(&cycle::Event) -> T) -> T {
+        let zone = LocalZone::load(&self.timezone);
+        let manual = self.settings.schedule_manual.as_ref();
+        // One time per Qualification MATCH; NEXUS entries come first (decision E7).
+        let mut known: BTreeMap<u32, i64> = BTreeMap::new();
+        for entry in &ctx.schedule {
+            if let Some((number, ms)) = qualification_number(&entry.label).zip(entry.scheduled_ms) {
+                known.entry(number).or_insert(ms);
+            }
+        }
+        let by_hand = |number: u32, moment: i64| manual?.start_of(number, moment, zone.as_ref()?);
+        let mut matches = vec![];
+        for (index, field) in self.fields.iter().enumerate() {
+            let mut of_field: Vec<cycle::Match> = vec![];
+            for attempt in &field.attempts {
+                let mut one = attempt.pace(index);
+                if let Some(number) = one.number {
+                    one.scheduled = known.get(&number).copied().or(one.scheduled)
+                        .or_else(|| by_hand(number, one.first_start.unwrap_or(now)));
+                }
+                // Loaded again before it was played, or after an ABORT: the same MATCH goes on.
+                if let Some(position) = of_field.iter().rposition(|old| old.label == one.label && old.last_start.is_none()) {
+                    let old = of_field.remove(position);
+                    // The cycle before it ended at its first START, with the marks made until then.
+                    if old.first_start.is_some() {
+                        let reasons = old.reasons.into_iter().chain(one.reasons).collect();
+                        one = cycle::Match {
+                            first_start: old.first_start, reset: old.reset, teams_in: old.teams_in,
+                            first_check: old.first_check, ready: old.ready, handoff: old.handoff, reasons, ..one
+                        };
+                    }
+                }
+                of_field.push(one);
+            }
+            matches.extend(of_field);
+        }
+        let gaps: Vec<i64> = known.iter().filter_map(|(number, ms)| Some(known.get(&(number + 1))? - ms)).collect();
+        answer(&cycle::Event {
+            matches: &matches,
+            fields: self.fields.len(),
+            play: self.settings.match_timing.play_ms(),
+            now,
+            connected_since: ctx.ftclive_since,
+            planned: &|number| known.get(&number).copied().or_else(|| by_hand(number, now)),
+            // Two gaps cannot tell the usual one from a break.
+            usual_gap: if gaps.len() < 3 { None } else { cycle::median(gaps) },
+            day: &|ms| (ms + zone.as_ref().map_or(0, |zone| zone.offset(ms))).div_euclid(DAY_MS),
+        })
     }
 
     pub fn view(&self, role: Role, ctx: &ViewContext) -> Value {
@@ -878,7 +1029,21 @@ impl Event {
             schedule: &ctx.schedule,
             manual_schedule: self.settings.schedule_manual.as_ref(),
         };
-        let fields: Vec<_> = self.fields.iter().map(|field| field.view(&info)).collect();
+        // The pace replaces the older alerts; they stay for when there is no plan or no FTC Live.
+        let paced = utc_millis(&ctx.now).filter(|_| role == Role::Fta).map(|now| self.with_pace(ctx, now, |pace| {
+            cycle::live(pace).iter().map(|cycle| cycle.as_ref().is_some_and(cycle::Cycle::replaces_alerts)).collect::<Vec<_>>()
+        })).unwrap_or_default();
+        let fields: Vec<_> = self.fields.iter().enumerate().map(|(index, field)| {
+            let mut view = field.view(&info);
+            if role == Role::Fta && !paced.get(index).is_some_and(|paced| *paced) {
+                let slow = field.slow_alerts(&info, view["banner"].as_str().unwrap_or(""));
+                view["alerts"].as_array_mut().into_iter().for_each(|alerts| alerts.extend(slow.iter().map(|alert| json!(alert))));
+            }
+            if matches!(role, Role::Fta | Role::Ftaa) && let Some(attempt) = field.attempts.last() {
+                view["current"]["teams_in_at"] = json!(attempt.times.teams_in_at);
+            }
+            view
+        }).collect();
         let mut view = json!({
             "schema_version": 2,
             "mode": ctx.mode,
@@ -1002,7 +1167,7 @@ impl Event {
                 source: AttemptSource::Planned, created_at: at.into(), match_state: None,
                 created_revision: self.revision + 1,
                 field_reset: SessionCheck::new(&self.checklists.reset),
-                match_started_at: None, match_ended_at: None,
+                match_started_at: None, match_ended_at: None, played: false, times: CycleTimes::default(),
             });
             field.handoff_ready_at = None;
             planned = true;
@@ -1126,11 +1291,26 @@ impl Event {
                         } else {
                             serde_json::from_value(p["source"].clone()).map_err(|_| BAD)?
                         };
-                        let loaded = LoadedMatch { label: text(p, "label", 80)?, teams: match_teams(&p["teams"])? };
-                        let duplicate = if source == AttemptSource::FtcLive {
-                            let id = field.attempts.last().filter(|attempt| attempt.matches(&loaded))
-                                .map(|attempt| attempt.id.clone());
-                            if id.is_some() && field.ftclive_loaded.as_ref() == Some(&loaded) {
+                        let mut loaded = LoadedMatch { label: text(p, "label", 80)?, teams: match_teams(&p["teams"])? };
+                        if source == AttemptSource::FtcLive && let Some(choices) = p["choices"].as_array() {
+                            let choices = choices.iter().map(|entry| Ok(LoadedMatch {
+                                label: text(entry, "label", 80)?, teams: match_teams(&entry["teams"])?,
+                            })).collect::<Result<Vec<_>, Failure>>()?;
+                            loaded = field.loaded_among(choices, at).unwrap_or(loaded);
+                        }
+                        // On (re)connect FTC Live also lists the MATCH still in play or in review while
+                        // the next one is loaded. The app adds it only if it missed it, and right behind
+                        // the loaded one, which stays current with its checklist.
+                        let in_play = source == AttemptSource::FtcLive && p["in_play"] == true;
+                        let times = CycleTimes { scheduled_ms: p["scheduled_ms"].as_i64(), ..CycleTimes::default() };
+                        if in_play && let Some(known) = field.attempts.iter().rfind(|attempt| attempt.label == loaded.label) {
+                            return Ok(json!({"attempt":known.id}));
+                        }
+                        let duplicate = if source == AttemptSource::FtcLive && !in_play {
+                            // Loaded again after its run: a replay, which waits for its handoff.
+                            let (id, replay) = field.attempts.last_mut().filter(|attempt| attempt.matches(&loaded))
+                                .map(|attempt| (attempt.id.clone(), std::mem::take(&mut attempt.played))).unzip();
+                            if replay == Some(false) && field.ftclive_loaded.as_ref() == Some(&loaded) {
                                 return Ok(json!({"attempt":id}));
                             }
                             field.ftclive_loaded = Some(LoadedMatch {
@@ -1140,7 +1320,7 @@ impl Event {
                         } else {
                             None
                         };
-                        let planned = (source == AttemptSource::FtcLive)
+                        let planned = (source == AttemptSource::FtcLive && !in_play)
                             .then(|| field.attempts.last_mut())
                             .flatten()
                             .filter(|attempt| attempt.source == AttemptSource::Planned);
@@ -1154,6 +1334,7 @@ impl Event {
                             }
                             attempt.label = loaded.label;
                             attempt.source = AttemptSource::FtcLive;
+                            attempt.times = times;
                             for (station, team) in attempt.stations.iter_mut().zip(loaded.teams) {
                                 *station = Station {
                                     team, check: None, items: pending_items(&self.checklists.short),
@@ -1166,14 +1347,19 @@ impl Event {
                                 team, check: None, items: pending_items(&self.checklists.short),
                                 bypass: false, flags: StationFlags::default(),
                             });
-                            field.attempts.push(Attempt {
+                            let attempt = Attempt {
                                 id: id.clone(), label: loaded.label, stations,
                                 source, created_at: at.into(), match_state: None,
                                 created_revision: self.revision + 1,
                                 field_reset: SessionCheck::new(&self.checklists.reset),
-                                match_started_at: None, match_ended_at: None,
-                            });
-                            field.handoff_ready_at = None;
+                                match_started_at: None, match_ended_at: None, played: false, times,
+                            };
+                            if in_play {
+                                field.attempts.insert(field.attempts.len().saturating_sub(1), attempt);
+                            } else {
+                                field.attempts.push(attempt);
+                                field.handoff_ready_at = None;
+                            }
                             json!({"attempt":id})
                         }
                     }
@@ -1234,11 +1420,12 @@ impl Event {
                         json!({})
                     }
                     "match_start" | "match_end" => {
-                        let attempt = field.attempts.last_mut().ok_or(CONFLICT)?;
+                        let last = field.attempts.len().checked_sub(1).ok_or(CONFLICT)?;
                         if kind == "match_start" {
-                            attempt.start(at);
+                            field.attempts[last].start(at);
                         } else {
-                            attempt.end(at);
+                            let index = field.match_in_play().unwrap_or(last);
+                            field.attempts[index].end(at);
                         }
                         field.timeline.push(note(if kind == "match_start" {
                             "Inicio de MATCH registrado"
@@ -1255,17 +1442,29 @@ impl Event {
                             .ok_or(CONFLICT)?;
                         let is_current = index + 1 == field.attempts.len();
                         let attempt = &mut field.attempts[index];
-                        let state = serde_json::from_value(p["state"].clone()).map_err(|_| BAD)?;
+                        let mut state = serde_json::from_value(p["state"].clone()).map_err(|_| BAD)?;
                         let observed_at = p["at_ms"].as_i64().and_then(utc_string);
                         let observed_at = observed_at.as_deref().unwrap_or(at);
+                        // Editing a posted score sends COMMIT and POST again: the MATCH stays posted.
+                        if matches!((attempt.match_state, state), (Some(Posted), Committed))
+                            && attempt.times.posted_at.as_deref().is_some_and(|posted| observed_at > posted)
+                        {
+                            attempt.times.score_changed_at = Some(observed_at.into());
+                            state = Posted;
+                        }
                         // A run only moves forward (STARTED < COMMITTED < POSTED; ABORTED ends it), so a
                         // late COMMIT/POST can land on an older MATCH. A new STARTED on the current attempt,
                         // later than its end, is a replay or a re-run of the same label: it starts over.
-                        let restart = matches!(state, Started) && is_current && attempt.match_state.is_some()
+                        // So does one on an older attempt still STARTED: its ABORT was lost while offline.
+                        let restart = matches!(state, Started)
+                            && (matches!(attempt.match_state, Some(Started)) || is_current && attempt.match_state.is_some())
                             && attempt.match_ended_at.as_deref().is_none_or(|end| observed_at > end);
                         if restart {
                             attempt.match_started_at = None;
                             attempt.match_ended_at = None;
+                            attempt.times.free_at = None;
+                            attempt.times.posted_at = None;
+                            attempt.times.score_changed_at = None;
                         } else {
                             match (attempt.match_state, state) {
                                 (Some(Aborted), Started | Committed | Posted)
@@ -1276,10 +1475,38 @@ impl Event {
                         }
                         match state {
                             Started => attempt.start(observed_at),
-                            Posted | Aborted => attempt.end(observed_at),
+                            Posted => {
+                                attempt.end(observed_at);
+                                attempt.times.posted_at.get_or_insert_with(|| observed_at.into());
+                                attempt.times.free_at.get_or_insert_with(|| observed_at.into());
+                            }
+                            Aborted => attempt.end(observed_at),
                             Committed => {}
                         }
                         attempt.match_state = Some(state);
+                        attempt.played = !matches!(state, Aborted);
+                        if let Some(ms) = p["scheduled_ms"].as_i64() { attempt.times.scheduled_ms = Some(ms); }
+                        if is_current && matches!(state, Started) { field.bring_back_next(&label); }
+                        json!({})
+                    }
+                    "teams_in" => {
+                        field.require_fta_or_delegate(actor)?;
+                        let on = p["on"].as_bool().ok_or(BAD)?;
+                        let times = &mut field.current_attempt(p)?.times;
+                        if on { times.teams_in_at.get_or_insert_with(|| at.into()); } else { times.teams_in_at = None; }
+                        json!({})
+                    }
+                    "delay_reason" => {
+                        if actor.role != Role::Fta { return Err(DENIED); }
+                        let attempt_id = text(p, "attempt", 80)?;
+                        let part: CyclePart = serde_json::from_value(p["part"].clone()).map_err(|_| BAD)?;
+                        let reason: Option<DelayReason> = serde_json::from_value(p["reason"].clone()).map_err(|_| BAD)?;
+                        let reasons = &mut field.attempts.iter_mut().find(|attempt| attempt.id == attempt_id)
+                            .ok_or(MISSING)?.times.delay_reasons;
+                        match reason {
+                            Some(reason) => reasons.insert(part, reason),
+                            None => reasons.remove(&part),
+                        };
                         json!({})
                     }
                     "check_item" | "station_bypass" => {
@@ -1288,6 +1515,7 @@ impl Event {
                         let entry = &mut attempt.stations[station];
                         if kind == "check_item" {
                             set_item(&mut entry.items, p)?;
+                            attempt.note_check(at);
                         } else {
                             let on = p["on"].as_bool().ok_or(BAD)?;
                             entry.bypass = on;
@@ -1317,6 +1545,7 @@ impl Event {
                                 item.state = state;
                             }
                             entry.check = Some(note(status));
+                            attempt.note_check(at);
                             json!({})
                         } else {
                             let observation = note(text(p, "text", 1000)?);
@@ -1408,14 +1637,26 @@ impl Event {
                                 field.owner = Owner::HeadReferee;
                                 field.return_requested = false;
                                 field.handed_off = field.attempts.last().map(|attempt| attempt.id.clone());
+                                if let Some(attempt) = field.attempts.last_mut() {
+                                    attempt.times.handoff_at = Some(at.into());
+                                    attempt.played &= attempt.source != AttemptSource::Manual;
+                                }
                             }
                             "REQUEST_RETURN" if field.owner == Owner::HeadReferee && !field.return_requested => field.return_requested = true,
                             "RETURN_ACCEPTED" if field.owner == Owner::HeadReferee && field.return_requested => field.owner = Owner::Fta,
                             "RETURN_DECLINED" if field.owner == Owner::HeadReferee && field.return_requested => field.return_requested = false,
                             "ROBOTS_RELEASED" if field.owner == Owner::HeadReferee => {
                                 // "MATCH terminado, ya pueden recoger robots": closes the MATCH if still open.
-                                if let Some(attempt) = field.attempts.last_mut().filter(|a| a.in_match()) {
-                                    attempt.end(at);
+                                let in_play = field.match_in_play();
+                                if let Some(index) = in_play {
+                                    field.attempts[index].end(at);
+                                }
+                                let handed_off = field.handed_off.as_deref();
+                                if let Some(index) = in_play.or_else(|| field.attempts.iter().position(|attempt| Some(attempt.id.as_str()) == handed_off)) {
+                                    let attempt = &mut field.attempts[index];
+                                    attempt.release(at, play_ms);
+                                    // By hand, this tap is the only sign that the MATCH was played.
+                                    attempt.played |= attempt.source == AttemptSource::Manual;
                                 }
                                 field.owner = Owner::Fta;
                             }
@@ -1469,6 +1710,53 @@ impl Field {
         self.attempts.last_mut().filter(|attempt| attempt.id == id).ok_or(CONFLICT)
     }
 
+    /// The MATCH in play. FTC Live loads the next one seconds after a START, so it may not be the
+    /// last attempt: look back as far as the MATCH handed off to the HR, and no further.
+    fn match_in_play(&self) -> Option<usize> {
+        let first = self.handed_off.as_deref()
+            .and_then(|id| self.attempts.iter().position(|attempt| attempt.id == id))
+            .unwrap_or(self.attempts.len().saturating_sub(1));
+        (first..self.attempts.len()).rfind(|&index| self.attempts[index].in_match())
+    }
+
+    /// On (re)connect FTC Live may list several unplayed MATCHES without saying which one is loaded.
+    /// One the app saw running is unplayed again, so it was aborted (or is a replay) and is the loaded
+    /// one; otherwise the MATCH the app already had, if it is still listed.
+    fn loaded_among(&mut self, mut choices: Vec<LoadedMatch>, at: &str) -> Option<LoadedMatch> {
+        let current = self.attempts.last()?.label.clone();
+        let ran = choices.iter().enumerate().rev().filter(|(_, choice)| choice.label != current).find_map(|(index, choice)| {
+            let attempt = self.attempts.iter_mut().rfind(|attempt| attempt.label == choice.label)?;
+            match attempt.match_state? {
+                // The ABORT arrived, and later another MATCH was loaded.
+                MatchState::Aborted => None,
+                MatchState::Started => {
+                    attempt.end(at);
+                    attempt.match_state = Some(MatchState::Aborted);
+                    Some(index)
+                }
+                MatchState::Committed | MatchState::Posted => Some(index),
+            }
+        });
+        let index = ran.or_else(|| choices.iter().position(|choice| choice.label == current))?;
+        Some(choices.swap_remove(index))
+    }
+
+    /// FTC Live loads an aborted MATCH again and, when it starts, goes back to the next one that was
+    /// already loaded without a new notice. That one returns with its checklist.
+    fn bring_back_next(&mut self, started: &str) {
+        let Some(position) = self.attempts.len().checked_sub(2) else { return };
+        let next = &self.attempts[position];
+        let ran_before = self.attempts[..position].iter()
+            .any(|attempt| attempt.label == started && matches!(attempt.match_state, Some(MatchState::Aborted)));
+        if !ran_before || next.source != AttemptSource::FtcLive || next.label == started
+            || next.match_state.is_some() || next.match_started_at.is_some() { return; }
+        let next = self.attempts.remove(position);
+        let teams = std::array::from_fn(|index| next.stations[index].team.clone());
+        self.ftclive_loaded = Some(LoadedMatch { label: next.label.clone(), teams });
+        self.handoff_ready_at = None;
+        self.attempts.push(next);
+    }
+
     fn require_fta_or_delegate(&self, actor: &Actor) -> Result<(), Failure> {
         if actor.role == Role::Fta || self.delegate.as_ref().is_some_and(|a| a.id == actor.id) {
             Ok(())
@@ -1511,11 +1799,15 @@ impl Field {
     }
 
     fn refresh_handoff(&mut self, at: &str) {
-        if self.owner == Owner::Fta && self.attempts.last().is_some_and(|attempt| {
-            attempt.field_reset.complete() && attempt.stations.iter().enumerate().all(|(index, station)| {
+        let ready = self.attempts.last().is_some_and(|attempt| {
+            attempt.stations.iter().enumerate().all(|(index, station)| {
                 station_ready(station.status(self.station_issue(attempt, index), attempt.source == AttemptSource::Planned))
             })
-        }) {
+        });
+        if let Some(attempt) = self.attempts.last_mut().filter(|attempt| attempt.match_started_at.is_none()) {
+            if ready { attempt.times.ready_at.get_or_insert_with(|| at.into()); } else { attempt.times.ready_at = None; }
+        }
+        if ready && self.owner == Owner::Fta && self.attempts.last().is_some_and(Attempt::waits_handoff) {
             self.handoff_ready_at.get_or_insert_with(|| at.into());
         } else {
             self.handoff_ready_at = None;
@@ -1552,7 +1844,7 @@ impl Field {
         let banner = match self.owner {
             Owner::Unknown => "UNKNOWN",
             Owner::Fta if red_ready && blue_ready
-                && self.attempts.last().is_some_and(|attempt| attempt.field_reset.complete()) => "LISTO_PARA_HANDOFF",
+                && self.attempts.last().is_some_and(Attempt::waits_handoff) => "LISTO_PARA_HANDOFF",
             Owner::Fta => "FTA_OWNS",
             Owner::HeadReferee if self.return_requested => "RETURN_REQ",
             Owner::HeadReferee => "HR_OWNS",
@@ -1574,7 +1866,7 @@ impl Field {
             "session_check": self.session_check.view(),
             "current": current,
             "issues": issues,
-            "alerts": self.alerts(info, banner, &metrics),
+            "alerts": self.alerts(info),
             "ftclive_loaded": self.ftclive_loaded,
             "schedule": schedule_view(self.attempts.last(), info),
         });
@@ -1618,7 +1910,7 @@ impl Field {
         }
     }
 
-    fn alerts(&self, info: &ViewInfo<'_>, banner: &str, metrics: &FieldMetrics) -> Vec<&'static str> {
+    fn alerts(&self, info: &ViewInfo<'_>) -> Vec<&'static str> {
         let mut alerts = Vec::new();
         let current = self.attempts.last();
         let active_here = usize::from(current.is_some_and(Attempt::in_match));
@@ -1630,6 +1922,14 @@ impl Field {
         {
             alerts.push("SOURCE_MISMATCH");
         }
+        alerts
+    }
+
+    /// Fixed thresholds from v0.1, for the FTA when the cycle cannot be measured against a plan.
+    fn slow_alerts(&self, info: &ViewInfo<'_>, banner: &str) -> Vec<&'static str> {
+        let mut alerts = Vec::new();
+        let current = self.attempts.last();
+        let metrics = self.metrics(info.now, info.zone);
         let age = |at: Option<&str>| {
             info.now.zip(at.and_then(utc_millis)).map(|(now, at)| now - at)
         };
@@ -1703,40 +2003,44 @@ fn playoff_alliances(teams: usize) -> Option<u32> {
 }
 
 fn same_match_label(a: &str, b: &str) -> bool {
-    fn canonical(label: &str) -> String {
-        let label = label.trim().to_ascii_lowercase();
-        let digits = label.trim_start_matches(|c: char| !c.is_ascii_digit());
-        let prefix = label[..label.len() - digits.len()].trim();
-        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-            let number = digits.trim_start_matches('0');
-            match prefix {
-                "p" | "practice" => return format!("p{number}"),
-                "q" | "qual" | "qualification" => return format!("q{number}"),
-                _ => {}
-            }
+    canonical_label(a) == canonical_label(b)
+}
+
+fn canonical_label(label: &str) -> String {
+    let label = label.trim().to_ascii_lowercase();
+    let digits = label.trim_start_matches(|c: char| !c.is_ascii_digit());
+    let prefix = label[..label.len() - digits.len()].trim();
+    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+        let number = digits.trim_start_matches('0');
+        match prefix {
+            "p" | "practice" => return format!("p{number}"),
+            "q" | "qual" | "qualification" => return format!("q{number}"),
+            _ => {}
         }
-        label
     }
-    canonical(a) == canonical(b)
+    label
+}
+
+/// "Q12" or "Qualification 12" → 12.
+pub(crate) fn qualification_number(label: &str) -> Option<u32> {
+    canonical_label(label).strip_prefix('q')?.parse().ok().filter(|number| *number > 0)
+}
+
+/// Planned START from the sources, and which one gave it. NEXUS entries come first (decision E7).
+pub fn planned_start(schedule: &[ScheduledMatch], label: &str) -> Option<(i64, &'static str)> {
+    let entry = schedule.iter()
+        .find(|entry| same_match_label(&entry.label, label) && entry.scheduled_ms.is_some_and(|ms| utc_string(ms).is_some()))?;
+    Some((entry.scheduled_ms?, if entry.source == "FTC_LIVE" { "FTC_LIVE" } else { "NEXUS" }))
 }
 
 fn schedule_view(attempt: Option<&Attempt>, info: &ViewInfo<'_>) -> Value {
     let known = attempt.and_then(|attempt| {
         let actual = attempt.match_started_at.as_deref().and_then(utc_millis).or(info.now)?;
-        if let Some(entry) = info.schedule.iter()
-            .find(|entry| same_match_label(&entry.label, &attempt.label) && entry.scheduled_ms.is_some_and(|ms| utc_string(ms).is_some()))
-        {
-            let source = if entry.source == "FTC_LIVE" { "FTC_LIVE" } else { "NEXUS" };
-            return Some((actual, entry.scheduled_ms?, source));
+        if let Some((scheduled, source)) = planned_start(info.schedule, &attempt.label) {
+            return Some((actual, scheduled, source));
         }
-        let manual = info.manual_schedule?;
-        let zone = info.zone?;
         let number: u32 = attempt.label.strip_prefix('Q')?.parse().ok()?;
-        let elapsed = f64::from(number.checked_sub(1)?) * manual.cycle_min * 60_000.0;
-        let midnight = (actual + zone.offset(actual)).div_euclid(DAY_MS) * DAY_MS;
-        let local = midnight.checked_add(parse_clock(&manual.quals_start)? * 60_000)?
-            .checked_add(elapsed.round() as i64)?;
-        Some((actual, zone.local_to_utc(local)?, "MANUAL"))
+        Some((actual, info.manual_schedule?.start_of(number, actual, info.zone?)?, "MANUAL"))
     });
     let Some((actual, scheduled, source)) = known else {
         return json!({"state":"UNKNOWN","delta_min":null,"scheduled_at":null,"source":null});
@@ -1826,9 +2130,6 @@ impl Station {
         {
             alerts.push("NOT_ARRIVED_LONG");
         }
-        if self.flags.move_to.is_some() {
-            alerts.push("WRONG_STATION");
-        }
         let mut view = json!({
             "station": STATION_LABELS[index],
             "team": self.team,
@@ -1842,7 +2143,6 @@ impl Station {
             "bypass": self.bypass,
             "not_arrived": self.flags.not_arrived,
             "not_arrived_since": self.flags.not_arrived_since,
-            "move_to": self.flags.move_to,
         });
         if info.show_details {
             view["notes"] = json!(notes.iter().map(|note| {
@@ -1863,7 +2163,7 @@ fn station_index(data: &Value) -> Result<usize, Failure> {
 }
 
 // SQLite writes UTC timestamps in this format. The absolute epoch is immaterial for elapsed time.
-fn utc_millis(value: &str) -> Option<i64> {
+pub(crate) fn utc_millis(value: &str) -> Option<i64> {
     let (date, time) = value.strip_suffix('Z')?.split_once('T')?;
     let (year, date) = date.split_once('-')?;
     let (month, day) = date.split_once('-')?;
@@ -1895,7 +2195,7 @@ fn utc_millis(value: &str) -> Option<i64> {
 
 const DAY_MS: i64 = 86_400_000;
 
-fn utc_string(ms: i64) -> Option<String> {
+pub(crate) fn utc_string(ms: i64) -> Option<String> {
     let days_since_epoch = ms.div_euclid(DAY_MS);
     if !(-719_162..=2_932_896).contains(&days_since_epoch) {
         return None;
@@ -2229,13 +2529,29 @@ mod tests {
     }
 
     #[test]
-    fn match_state_discards_commit_after_post() {
+    fn a_commit_after_the_post_is_a_score_change_and_the_match_stays_posted() {
+        // Measured with FTC Live 8.1.0: editing a posted score sends COMMIT and POST again.
+        let mut event = source_match_event();
+        load_match(&mut event, "Q1", "70101");
+        for state in ["STARTED", "COMMITTED", "POSTED"] { set_match_state(&mut event, "Q1", state).unwrap(); }
+        let posted = event.fields[0].attempts[0].times.posted_at.clone();
+        assert_eq!(posted, event.fields[0].attempts[0].match_ended_at);
+
+        set_match_state(&mut event, "Q1", "COMMITTED").unwrap();
+        let attempt = &event.fields[0].attempts[0];
+        assert!(matches!(attempt.match_state, Some(MatchState::Posted)));
+        assert!(attempt.times.score_changed_at > posted);
+        set_match_state(&mut event, "Q1", "POSTED").unwrap();
+        assert_eq!(event.fields[0].attempts[0].times.posted_at, posted, "the first POST counts");
+
+        // A COMMIT older than the POST is a late notice, not a change.
         let mut event = source_match_event();
         load_match(&mut event, "Q1", "70101");
         set_match_state(&mut event, "Q1", "POSTED").unwrap();
         let before = serde_json::to_value(&event.fields[0].attempts[0]).unwrap();
-
-        assert_eq!(set_match_state(&mut event, "Q1", "COMMITTED"), Err(CONFLICT));
+        assert_eq!(source_match_action(&mut event, "match_state", json!({
+            "field":"f1", "label":"Q1", "state":"COMMITTED", "at_ms":1_800_000_000_000_i64
+        })), Err(CONFLICT));
         assert_eq!(serde_json::to_value(&event.fields[0].attempts[0]).unwrap(), before);
     }
 
@@ -2266,8 +2582,10 @@ mod tests {
         load_match(&mut event, "Q1", "70101");
         for state in ["STARTED", "COMMITTED", "POSTED"] { set_match_state(&mut event, "Q1", state).unwrap(); }
         // Replay: FTC Live loads the same MATCH again (same attempt) and starts it.
+        assert!(event.fields[0].attempts[0].played);
         load_match(&mut event, "Q1", "70101");
         assert_eq!(event.fields[0].attempts.len(), 1);
+        assert!(!event.fields[0].attempts[0].played, "the replay waits for its handoff");
         set_match_state(&mut event, "Q1", "STARTED").unwrap();
         assert!(event.fields[0].attempts[0].in_match());
         set_match_state(&mut event, "Q1", "POSTED").unwrap();
@@ -2300,6 +2618,486 @@ mod tests {
 
         assert_eq!(set_match_state(&mut event, "Q1", "STARTED"), Err(CONFLICT));
         assert!(matches!(event.fields[0].attempts[0].match_state, Some(MatchState::Aborted)));
+    }
+
+    /// What the app does on (re)connect when FTC Live has `in_play` still open and `loaded` next.
+    fn reconnect(event: &mut Event, in_play: (&str, &str), loaded: (&str, &str)) {
+        load_match(event, loaded.0, loaded.1);
+        source_match_action(event, "attempt", json!({
+            "field":"f1", "label":in_play.0, "source":"FTC_LIVE", "in_play":true,
+            "teams":[in_play.1,"70102","70103","70104"]
+        })).unwrap();
+    }
+
+    fn labels(event: &Event) -> Vec<&str> {
+        event.fields[0].attempts.iter().map(|attempt| attempt.label.as_str()).collect()
+    }
+
+    fn check_cables(event: &mut Event) {
+        let attempt = event.fields[0].attempts.last().unwrap().id.clone();
+        apply(event, Role::Fta, "check_item", "c1", json!({
+            "field":"f1","attempt":attempt,"station":0,"item":"cables","state":"OK"
+        })).unwrap();
+    }
+
+    #[test]
+    fn a_reconnect_keeps_the_match_in_play_and_the_next_one_as_they_were() {
+        // Field lesson (19-dic): the connection came back with Q28 in play and Q29 loaded; both
+        // were created again and the checklist of Q29 started over.
+        for seen in [&["STARTED"][..], &["STARTED", "COMMITTED"], &["STARTED", "POSTED"], &[]] {
+            let mut event = source_match_event();
+            load_match(&mut event, "Q28", "70101");
+            for state in seen { set_match_state(&mut event, "Q28", state).unwrap(); }
+            load_match(&mut event, "Q29", "70105");
+            check_cables(&mut event);
+            let before = serde_json::to_value(&event).unwrap();
+            reconnect(&mut event, ("Q28", "70101"), ("Q29", "70105"));
+            // The FTA corrected a team of Q28: it is still the same MATCH.
+            reconnect(&mut event, ("Q28", "70109"), ("Q29", "70105"));
+            assert_eq!(serde_json::to_value(&event).unwrap(), before, "after {seen:?}");
+        }
+    }
+
+    #[test]
+    fn a_reconnect_adds_the_matches_the_app_missed_and_ends_on_the_loaded_one() {
+        let mut event = source_match_event();
+        load_match(&mut event, "Q27", "70101");
+        set_match_state(&mut event, "Q27", "STARTED").unwrap();
+        reconnect(&mut event, ("Q28", "70105"), ("Q29", "70106"));
+        assert_eq!(labels(&event), ["Q27", "Q28", "Q29"]);
+        assert_eq!(event.fields[0].ftclive_loaded.as_ref().unwrap().label, "Q29");
+        set_match_state(&mut event, "Q28", "POSTED").unwrap();
+        assert!(matches!(event.fields[0].attempts[1].match_state, Some(MatchState::Posted)));
+    }
+
+    #[test]
+    fn a_reconnect_keeps_the_match_the_fta_created_by_hand_as_the_current_one() {
+        // Offline since Q27: the app missed Q28 and the FTA created Q29 to keep checking robots.
+        let mut event = source_match_event();
+        load_match(&mut event, "Q27", "70101");
+        apply(&mut event, Role::Fta, "attempt", "m29", json!({
+            "field":"f1","label":"Q29","teams":["70106","70102","70103","70104"]
+        })).unwrap();
+        check_cables(&mut event);
+        let q29 = serde_json::to_value(event.fields[0].attempts.last().unwrap()).unwrap();
+        reconnect(&mut event, ("Q28", "70105"), ("Q29", "70106"));
+        assert_eq!(labels(&event), ["Q27", "Q28", "Q29"]);
+        assert_eq!(serde_json::to_value(event.fields[0].attempts.last().unwrap()).unwrap(), q29);
+    }
+
+    /// What the app does on (re)connect when FTC Live lists several MATCHES of the FIELD, all unplayed.
+    fn reconnect_unplayed(event: &mut Event, matches: &[(&str, &str)]) {
+        let choices: Vec<Value> = matches.iter()
+            .map(|(label, team)| json!({"label":label,"teams":[team,"70102","70103","70104"]})).collect();
+        let mut data = choices.last().unwrap().clone();
+        data["field"] = json!("f1");
+        data["source"] = json!("FTC_LIVE");
+        data["choices"] = json!(choices);
+        source_match_action(event, "attempt", data).unwrap();
+    }
+
+    #[test]
+    fn a_reconnect_after_a_lost_abort_returns_to_the_aborted_match() {
+        // F19, seen with FTC Live 8.1.0: Q1 is aborted with Q2 loaded while the app is offline. FTC Live
+        // loads Q1 again, but its active list shows both unplayed and does not say which one is loaded.
+        let mut event = source_match_event();
+        load_match(&mut event, "Q1", "70101");
+        set_match_state(&mut event, "Q1", "STARTED").unwrap();
+        load_match(&mut event, "Q2", "70105");
+        reconnect_unplayed(&mut event, &[("Q1", "70101"), ("Q2", "70105")]);
+        assert_eq!(labels(&event), ["Q1", "Q2", "Q1"], "as when the ABORT and its LOAD arrive");
+        assert!(matches!(event.fields[0].attempts[0].match_state, Some(MatchState::Aborted)));
+        assert!(event.fields[0].attempts[2].match_state.is_none());
+
+        // Another reconnect before the START stays on Q1.
+        let before = serde_json::to_value(&event).unwrap();
+        reconnect_unplayed(&mut event, &[("Q1", "70101"), ("Q2", "70105")]);
+        assert_eq!(serde_json::to_value(&event).unwrap(), before);
+    }
+
+    #[test]
+    fn a_reconnect_with_several_unplayed_matches_keeps_the_one_the_app_had() {
+        // The scorekeeper left the aborted Q1 for later and loaded Q2: Q2 stays, with its checklist.
+        let mut event = source_match_event();
+        load_match(&mut event, "Q1", "70101");
+        set_match_state(&mut event, "Q1", "STARTED").unwrap();
+        set_match_state(&mut event, "Q1", "ABORTED").unwrap();
+        load_match(&mut event, "Q2", "70105");
+        check_cables(&mut event);
+        let before = serde_json::to_value(&event).unwrap();
+        reconnect_unplayed(&mut event, &[("Q1", "70101"), ("Q2", "70105"), ("Q3", "70106")]);
+        assert_eq!(serde_json::to_value(&event).unwrap(), before);
+
+        // With nothing known, the last one of the list, as before.
+        let mut event = source_match_event();
+        reconnect_unplayed(&mut event, &[("Q1", "70101"), ("Q2", "70105")]);
+        assert_eq!(labels(&event), ["Q2"]);
+    }
+
+    /// Seconds after the START used by the tests of the cycle.
+    fn moment(seconds: i64) -> String { utc_string(1_800_000_000_000 + seconds * 1000).unwrap() }
+
+    fn act_at(event: &mut Event, role: Role, kind: &str, seconds: i64, data: Value) -> Result<Value, Failure> {
+        let id = format!("at-{}", event.revision);
+        let action = Action {
+            kind: kind.into(), event: Some(event.id.clone()), revision: Some(event.revision), request_id: id.clone(), data,
+        };
+        event.apply(&action, &actor(role), &moment(seconds), id, None)
+    }
+
+    fn state_at(event: &mut Event, label: &str, state: &str, seconds: i64) {
+        source_match_action(event, "match_state", json!({
+            "field":"f1", "label":label, "state":state, "at_ms":1_800_000_000_000 + seconds * 1000
+        })).unwrap();
+    }
+
+    fn hand_off_and_start(event: &mut Event) {
+        let attempt = event.fields[0].attempts.last().unwrap().id.clone();
+        act_at(event, Role::Fta, "ownership", -20, json!({"field":"f1","attempt":attempt,"action":"HANDOFF"})).unwrap();
+        state_at(event, "Q1", "STARTED", 0);
+    }
+
+    #[test]
+    fn the_field_is_free_with_the_hr_tap_or_the_score_whichever_comes_first() {
+        let free = |event: &Event| event.fields[0].attempts[0].times.free_at.clone();
+        let release = |event: &mut Event, seconds| {
+            act_at(event, Role::Hr, "ownership", seconds, json!({"field":"f1","action":"ROBOTS_RELEASED"})).unwrap();
+        };
+        let started = || {
+            let mut event = source_match_event();
+            load_match(&mut event, "Q1", "70101");
+            hand_off_and_start(&mut event);
+            event
+        };
+        let mut event = started();
+        assert_eq!(event.fields[0].attempts[0].times.handoff_at, Some(moment(-20)));
+        load_match(&mut event, "Q2", "70105");
+        release(&mut event, 200);
+        state_at(&mut event, "Q1", "POSTED", 230);
+        assert_eq!(free(&event), Some(moment(200)));
+        assert_eq!(event.fields[0].attempts[0].times.posted_at, Some(moment(230)), "T406 counts from the score");
+        assert_eq!(event.fields[0].attempts[1].times, CycleTimes::default());
+
+        let mut event = started();
+        state_at(&mut event, "Q1", "POSTED", 230);
+        release(&mut event, 250);
+        assert_eq!(free(&event), Some(moment(230)));
+
+        // A tap during the MATCH frees nothing: the score will.
+        let mut event = started();
+        release(&mut event, 60);
+        assert_eq!(free(&event), None);
+        state_at(&mut event, "Q1", "POSTED", 230);
+        assert_eq!(free(&event), Some(moment(230)));
+    }
+
+    #[test]
+    fn a_restarted_match_keeps_its_first_start_and_the_last_one() {
+        let mut event = source_match_event();
+        load_match(&mut event, "Q1", "70101");
+        state_at(&mut event, "Q1", "STARTED", 0);
+        state_at(&mut event, "Q1", "ABORTED", 90);
+        state_at(&mut event, "Q1", "STARTED", 300);
+        let attempt = &event.fields[0].attempts[0];
+        assert_eq!(attempt.times.first_started_at, Some(moment(0)));
+        assert_eq!(attempt.match_started_at, Some(moment(300)));
+        assert_eq!((&attempt.times.free_at, &attempt.times.posted_at), (&None, &None));
+    }
+
+    #[test]
+    fn the_attempt_keeps_the_first_check_and_when_the_four_stations_were_ready() {
+        let mut event = source_match_event();
+        load_match(&mut event, "Q1", "70101");
+        let attempt = event.fields[0].attempts[0].id.clone();
+        let check = |event: &mut Event, seconds, station: usize, item: &str, state: &str| {
+            act_at(event, Role::Fta, "check_item", seconds, json!({
+                "field":"f1","attempt":attempt,"station":station,"item":item,"state":state
+            })).unwrap();
+        };
+        let items: Vec<String> = event.fields[0].attempts[0].stations[0].items.iter().map(|item| item.id.clone()).collect();
+        check(&mut event, 10, 0, &items[0], "OK");
+        check(&mut event, 11, 0, &items[0], "PENDING");
+        assert_eq!(event.fields[0].attempts[0].times.first_check_at, None, "an undone tap is not a check");
+        for station in 0..4 {
+            for item in &items { check(&mut event, 20 + station as i64, station, item, "OK"); }
+        }
+        let times = event.fields[0].attempts[0].times.clone();
+        assert_eq!((times.first_check_at, times.ready_at), (Some(moment(20)), Some(moment(23))));
+        check(&mut event, 30, 2, &items[0], "PENDING");
+        assert_eq!(event.fields[0].attempts[0].times.ready_at, None);
+    }
+
+    #[test]
+    fn only_the_ftaa_of_the_field_or_the_fta_marks_the_teams_in_and_it_can_be_undone() {
+        let mut event = source_match_event();
+        load_match(&mut event, "Q1", "70101");
+        let attempt = event.fields[0].attempts[0].id.clone();
+        let teams_in = |on: bool| json!({"field":"f1","attempt":attempt,"on":on});
+        for role in [Role::Hr, Role::Csa, Role::Viewer, Role::FieldSupervisor] {
+            assert_eq!(act_at(&mut event, role, "teams_in", 5, teams_in(true)), Err(DENIED));
+        }
+        assert_eq!(act_at(&mut event, Role::Ftaa, "teams_in", 5, teams_in(true)), Err(NOT_DELEGATE));
+        event.fields[0].delegate = Some(actor(Role::Ftaa));
+        act_at(&mut event, Role::Ftaa, "teams_in", 5, teams_in(true)).unwrap();
+        act_at(&mut event, Role::Ftaa, "teams_in", 9, teams_in(true)).unwrap();
+        assert_eq!(event.fields[0].attempts[0].times.teams_in_at, Some(moment(5)), "the first tap counts");
+        act_at(&mut event, Role::Ftaa, "teams_in", 12, teams_in(false)).unwrap();
+        assert_eq!(event.fields[0].attempts[0].times.teams_in_at, None);
+        act_at(&mut event, Role::Fta, "teams_in", 15, teams_in(true)).unwrap();
+        assert_eq!(event.fields[0].attempts[0].times.teams_in_at, Some(moment(15)));
+        assert_eq!(act_at(&mut event, Role::Fta, "teams_in", 16, json!({"field":"f1","attempt":"other","on":true})), Err(CONFLICT));
+        assert_eq!(act_at(&mut event, Role::Fta, "teams_in", 16, json!({"field":"f1","attempt":attempt})), Err(BAD));
+    }
+
+    #[test]
+    fn only_the_fta_marks_the_reason_of_a_delay_even_for_a_finished_match() {
+        let mut event = source_match_event();
+        load_match(&mut event, "Q1", "70101");
+        event.fields[0].delegate = Some(actor(Role::Ftaa));
+        let attempt = event.fields[0].attempts[0].id.clone();
+        load_match(&mut event, "Q2", "70105");
+        let reason = |part: &str, reason: Value| json!({"field":"f1","attempt":attempt,"part":part,"reason":reason});
+        for role in [Role::Ftaa, Role::Hr, Role::Csa, Role::Viewer, Role::FieldSupervisor] {
+            assert_eq!(act_at(&mut event, role, "delay_reason", 5, reason("REVIEW", json!("REFEREES"))), Err(DENIED));
+        }
+        act_at(&mut event, Role::Fta, "delay_reason", 5, reason("REVIEW", json!("REFEREES"))).unwrap();
+        act_at(&mut event, Role::Fta, "delay_reason", 5, reason("START", json!("OTHER"))).unwrap();
+        act_at(&mut event, Role::Fta, "delay_reason", 5, reason("START", Value::Null)).unwrap();
+        assert_eq!(event.fields[0].attempts[0].times.delay_reasons, BTreeMap::from([(CyclePart::Review, DelayReason::Referees)]));
+        assert_eq!(act_at(&mut event, Role::Fta, "delay_reason", 5, reason("REVIEW", json!("someone"))), Err(BAD));
+        assert_eq!(act_at(&mut event, Role::Fta, "delay_reason", 5, reason("LUNCH", json!("OTHER"))), Err(BAD));
+    }
+
+    #[test]
+    fn the_planned_start_is_kept_with_the_match() {
+        // The report must be able to compare with the plan after the event, without Nexus.
+        let mut event = source_match_event();
+        source_match_action(&mut event, "attempt", json!({
+            "field":"f1","label":"Q1","source":"FTC_LIVE","scheduled_ms":1_800_000_000_000_i64,
+            "teams":["70101","70102","70103","70104"]
+        })).unwrap();
+        assert_eq!(event.fields[0].attempts[0].times.scheduled_ms, Some(1_800_000_000_000));
+        // The plan arrived or changed after the load.
+        source_match_action(&mut event, "match_state", json!({
+            "field":"f1","label":"Q1","state":"STARTED","at_ms":1_800_000_060_000_i64,"scheduled_ms":1_800_000_030_000_i64
+        })).unwrap();
+        source_match_action(&mut event, "match_state", json!({
+            "field":"f1","label":"Q1","state":"POSTED","at_ms":1_800_000_260_000_i64
+        })).unwrap();
+        assert_eq!(event.fields[0].attempts[0].times.scheduled_ms, Some(1_800_000_030_000));
+    }
+
+    /// The event at `seconds`, with FTC Live connected all along and the plan from Nexus.
+    fn pace_context(seconds: i64, plan: &[(&str, i64)]) -> ViewContext {
+        ViewContext {
+            schedule: plan.iter().map(|(label, at)| ScheduledMatch {
+                label: label.to_string(), scheduled_ms: Some(1_800_000_000_000 + at * 1000), estimated_ms: None,
+                teams: vec![], source: "NEXUS".into(),
+            }).collect(),
+            ftclive_since: Some(1_700_000_000_000), ..context(&moment(seconds))
+        }
+    }
+
+    const EIGHT_MINUTES: [(&str, i64); 5] = [
+        ("Qualification 1", 0), ("Qualification 2", 480), ("Qualification 3", 960), ("Qualification 4", 1440), ("Qualification 5", 1920),
+    ];
+
+    #[test]
+    fn the_pace_follows_the_marks_of_the_event() {
+        let mut event = source_match_event();
+        assert_eq!(event.cycle(&pace_context(0, &EIGHT_MINUTES))["fields"][0]["cycle"], Value::Null);
+        load_match(&mut event, "Q1", "70101");
+        hand_off_and_start(&mut event);
+        // Nobody frees the FIELD: at 5:00 the review is late, and Q2 is not loaded yet.
+        let pace = |event: &Event, seconds| event.cycle(&pace_context(seconds, &EIGHT_MINUTES))["fields"][0]["cycle"].clone();
+        let cycle = pace(&event, 300);
+        assert_eq!((&cycle["mode"], &cycle["missing"]), (&json!("TARGETS"), &json!("REVIEW")));
+        assert_eq!((&cycle["after"], &cycle["label"]), (&json!("Q1"), &json!("Q2")));
+        assert_eq!((&cycle["parts"][0]["state"], &cycle["parts"][0]["times_today"]), (&json!("LATE"), &json!(1)));
+        act_at(&mut event, Role::Hr, "ownership", 301, json!({"field":"f1","action":"ROBOTS_RELEASED"})).unwrap();
+        load_match(&mut event, "Q2", "70105");
+        let attempt = event.fields[0].attempts[1].id.clone();
+        act_at(&mut event, Role::FieldSupervisor, "field_reset", 360, json!({"field":"f1","attempt":attempt,"state":"OK"})).unwrap();
+        assert_eq!(pace(&event, 365)["missing"], "ENTRY");
+        act_at(&mut event, Role::Fta, "teams_in", 380, json!({"field":"f1","attempt":attempt,"on":true})).unwrap();
+        assert_eq!(pace(&event, 385)["missing"], "CHECKLIST");
+        // The reason marked by the FTA travels with its MATCH.
+        let first = event.fields[0].attempts[0].id.clone();
+        act_at(&mut event, Role::Fta, "delay_reason", 390, json!({"field":"f1","attempt":first,"part":"REVIEW","reason":"REFEREES"})).unwrap();
+        state_at(&mut event, "Q2", "STARTED", 500);
+        let answer = event.cycle(&pace_context(510, &EIGHT_MINUTES));
+        assert_eq!(answer["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(answer["rows"][0]["parts"][0]["reason"], "REFEREES");
+        assert_eq!(answer["summary"]["parts"][0], json!({
+            "part":"REVIEW","measured":1,"late":1,"over_ms":63_838,"over_median_ms":63_838,"over_max_ms":63_838,
+        }));
+        assert_eq!(answer["summary"]["reasons"], json!({"REFEREES":1}));
+        assert_eq!((&answer["summary"]["cycles"], &answer["summary"]["over_plan_ms"]), (&json!(1), &json!(20_000)));
+        assert_eq!(answer["usual_ms"], 500_000);
+    }
+
+    #[test]
+    fn the_report_keeps_the_plan_without_nexus() {
+        let mut event = source_match_event();
+        for (label, team, at) in [("Q1", "70101", 0), ("Q2", "70105", 480)] {
+            source_match_action(&mut event, "attempt", json!({
+                "field":"f1","label":label,"source":"FTC_LIVE","scheduled_ms":1_800_000_000_000_i64 + at * 1000,
+                "teams":[team,"70102","70103","70104"]
+            })).unwrap();
+            state_at(&mut event, label, "STARTED", at + 5);
+            state_at(&mut event, label, "POSTED", at + 200);
+        }
+        let ctx = ViewContext { ftclive_since: None, ..pace_context(90_000, &[]) };
+        let answer = event.cycle(&ctx);
+        assert_eq!((&answer["rows"][0]["mode"], &answer["rows"][0]["plan"]), (&json!("TARGETS"), &json!(480_000)));
+    }
+
+    #[test]
+    fn a_restarted_match_brings_back_the_next_one_that_was_loaded() {
+        // Seen with FTC Live 8.1.0: Q1 is aborted with Q2 loaded and it sends the LOAD of Q1. When Q1
+        // starts again, Q2 is loaded once more, and no message says so.
+        let mut event = source_match_event();
+        load_match(&mut event, "Q1", "70101");
+        state_at(&mut event, "Q1", "STARTED", 0);
+        load_match(&mut event, "Q2", "70105");
+        let next = event.fields[0].attempts[1].id.clone();
+        act_at(&mut event, Role::Fta, "teams_in", 20, json!({"field":"f1","attempt":next,"on":true})).unwrap();
+        state_at(&mut event, "Q1", "ABORTED", 60);
+        load_match(&mut event, "Q1", "70101");
+        assert_eq!(labels(&event), ["Q1", "Q2", "Q1"]);
+        state_at(&mut event, "Q1", "STARTED", 300);
+        assert_eq!(labels(&event), ["Q1", "Q1", "Q2"]);
+        let field = &event.fields[0];
+        assert_eq!((&field.attempts[2].id, &field.attempts[2].times.teams_in_at), (&next, &Some(moment(20))), "with its marks");
+        assert_eq!(field.ftclive_loaded.as_ref().map(|loaded| loaded.label.as_str()), Some("Q2"));
+        state_at(&mut event, "Q1", "POSTED", 480);
+        assert!(matches!(event.fields[0].attempts[1].match_state, Some(MatchState::Posted)));
+
+        // An aborted MATCH left for later does not come back when another one starts.
+        let mut event = source_match_event();
+        for label in ["Q1", "Q2"] {
+            load_match(&mut event, label, "70101");
+            state_at(&mut event, label, "STARTED", 0);
+            state_at(&mut event, label, "ABORTED", 60);
+        }
+        state_at(&mut event, "Q2", "STARTED", 90);
+        assert_eq!(labels(&event), ["Q1", "Q2"]);
+    }
+
+    #[test]
+    fn an_abort_keeps_the_marks_of_the_cycle_before_it() {
+        let mut event = source_match_event();
+        load_match(&mut event, "Q1", "70101");
+        hand_off_and_start(&mut event);
+        state_at(&mut event, "Q1", "POSTED", 200);
+        load_match(&mut event, "Q2", "70105");
+        let attempt = event.fields[0].attempts[1].id.clone();
+        act_at(&mut event, Role::FieldSupervisor, "field_reset", 230, json!({"field":"f1","attempt":attempt,"state":"OK"})).unwrap();
+        act_at(&mut event, Role::Fta, "teams_in", 240, json!({"field":"f1","attempt":attempt,"on":true})).unwrap();
+        act_at(&mut event, Role::Fta, "delay_reason", 245, json!({"field":"f1","attempt":attempt,"part":"RESET","reason":"FIELD"})).unwrap();
+        state_at(&mut event, "Q2", "STARTED", 480);
+        let row = |event: &Event| event.cycle(&pace_context(900, &EIGHT_MINUTES))["rows"][0]["parts"].clone();
+        let before = row(&event);
+        assert_eq!((&before[1]["state"], &before[1]["reason"]), (&json!("DONE"), &json!("FIELD")));
+        load_match(&mut event, "Q3", "70109");
+        state_at(&mut event, "Q2", "ABORTED", 500);
+        load_match(&mut event, "Q2", "70105");
+        state_at(&mut event, "Q2", "STARTED", 600);
+        let mut after = row(&event);
+        for part in 1..5 { after[part]["attempt"] = before[part]["attempt"].clone(); }
+        assert_eq!(after, before);
+    }
+
+    #[test]
+    fn an_aborted_match_loaded_again_is_one_match_with_two_starts() {
+        let mut event = source_match_event();
+        load_match(&mut event, "Q1", "70101");
+        state_at(&mut event, "Q1", "STARTED", 0);
+        load_match(&mut event, "Q2", "70105");
+        state_at(&mut event, "Q1", "ABORTED", 60);
+        load_match(&mut event, "Q1", "70101");
+        let pace = |event: &Event, seconds| event.cycle(&pace_context(seconds, &EIGHT_MINUTES))["fields"][0]["cycle"].clone();
+        assert_eq!(pace(&event, 200)["mode"], "ABORTED");
+        state_at(&mut event, "Q1", "STARTED", 300);
+        load_match(&mut event, "Q2", "70105");
+        let cycle = pace(&event, 470);
+        assert_eq!((&cycle["after"], &cycle["label"], &cycle["restarted"]), (&json!("Q1"), &json!("Q2"), &json!(true)));
+        assert_eq!(cycle["began"], 1_800_000_000_000_i64);
+        assert_eq!(cycle["parts"][0]["begin"], 1_800_000_000_000_i64 + (300 + 158) * 1000);
+    }
+
+    #[test]
+    fn nobody_but_the_fta_receives_the_pace() {
+        let mut event = source_match_event();
+        load_match(&mut event, "Q1", "70101");
+        hand_off_and_start(&mut event);
+        load_match(&mut event, "Q2", "70105");
+        let attempt = event.fields[0].attempts[1].id.clone();
+        act_at(&mut event, Role::Fta, "teams_in", 400, json!({"field":"f1","attempt":attempt,"on":true})).unwrap();
+        // An hour later, without a connection: every old alert would fire.
+        let ctx = ViewContext { ftclive_since: None, ..pace_context(3600, &EIGHT_MINUTES) };
+        for role in [Role::Ftaa, Role::Hr, Role::Csa, Role::Viewer, Role::FieldSupervisor] {
+            let text = event.view(role, &ctx).to_string();
+            for private in ["HR_LONG", "CYCLE_LONG", "HANDOFF_SLOW", "delay_reasons", "first_check_at", "free_at", "handoff_at", "scheduled_ms", "\"cycle"] {
+                assert!(!text.contains(private), "{private}");
+            }
+            // The FTAA needs to know whether the tap is done.
+            assert_eq!(text.contains("teams_in_at"), role == Role::Ftaa);
+        }
+        assert!(event.view(Role::Fta, &ctx)["fields"][0]["alerts"].to_string().contains("HR_LONG"));
+        // With the plan and the connection, the pace replaces the old alerts.
+        let field = event.view(Role::Fta, &pace_context(3600, &EIGHT_MINUTES))["fields"][0].clone();
+        assert_eq!(field["alerts"], json!([]));
+    }
+
+    #[test]
+    fn a_real_load_of_an_older_match_makes_it_current_again() {
+        // The scorekeeper goes back to Q1, or FTC Live loads it again after an ABORT.
+        let mut event = source_match_event();
+        load_match(&mut event, "Q1", "70101");
+        load_match(&mut event, "Q2", "70105");
+        load_match(&mut event, "Q1", "70101");
+        assert_eq!(labels(&event), ["Q1", "Q2", "Q1"]);
+    }
+
+    #[test]
+    fn a_match_started_again_after_a_lost_abort_restarts_its_clock() {
+        // Field lesson (19-dic): Q28 was started again while the laptop was offline, so its ABORT
+        // never arrived and the next MATCH was already loaded.
+        for ended_by_hr in [false, true] {
+            let mut event = source_match_event();
+            load_match(&mut event, "Q28", "70101");
+            set_match_state(&mut event, "Q28", "STARTED").unwrap();
+            if ended_by_hr {
+                let start = event.fields[0].attempts[0].match_started_at.clone().unwrap();
+                event.fields[0].attempts[0].end(&start);
+            }
+            load_match(&mut event, "Q29", "70105");
+            let q29 = serde_json::to_value(&event.fields[0].attempts[1]).unwrap();
+            let first = event.fields[0].attempts[0].match_started_at.clone();
+
+            set_match_state(&mut event, "Q28", "STARTED").unwrap();
+
+            let attempts = &event.fields[0].attempts;
+            assert!(attempts[0].match_started_at > first, "the second run has its own START");
+            assert!(attempts[0].in_match());
+            assert_eq!(serde_json::to_value(&attempts[1]).unwrap(), q29);
+            set_match_state(&mut event, "Q28", "POSTED").unwrap();
+            assert!(!event.fields[0].attempts[0].in_match());
+        }
+    }
+
+    #[test]
+    fn a_repeated_start_notice_does_not_move_the_clock() {
+        let mut event = source_match_event();
+        load_match(&mut event, "Q1", "70101");
+        let start = json!({"field":"f1","label":"Q1","state":"STARTED","at_ms":1_800_000_000_000_i64});
+        source_match_action(&mut event, "match_state", start.clone()).unwrap();
+        source_match_action(&mut event, "match_state", start.clone()).unwrap();
+        load_match(&mut event, "Q2", "70105");
+        source_match_action(&mut event, "match_state", start).unwrap();
+        assert_eq!(event.fields[0].attempts[0].match_started_at, utc_string(1_800_000_000_000));
+        assert!(event.fields[0].attempts[0].in_match());
     }
 
     #[test]
@@ -2341,40 +3139,44 @@ mod tests {
     fn context(now: &str) -> ViewContext {
         ViewContext {
             mode: "DEMO".into(), external: json!({}), external_revision: 0, uninspected: vec![],
-            now: now.into(), schedule: vec![],
+            now: now.into(), schedule: vec![], ftclive_since: None,
         }
     }
 
     #[test]
-    fn station_flags_override_issues_and_report_age_and_destination() {
+    fn station_flags_override_issues_and_report_age() {
         let mut event = event_with_attempt();
-        let tag = |event: &mut Event, role, flag, destination| apply(
+        let tag = |event: &mut Event, role, flag| apply(
             event, role, "station_flag", "flag", json!({
-                "field":"f1","attempt":"m1","station":0,"flag":flag,"move_to":destination,
+                "field":"f1","attempt":"m1","station":0,"flag":flag,
             }),
         );
-        assert_eq!(tag(&mut event, Role::Ftaa, "NOT_ARRIVED", None), Err(NOT_DELEGATE));
-        assert_eq!(tag(&mut event, Role::FieldSupervisor, "NOT_ARRIVED", None), Err(DENIED));
+        assert_eq!(tag(&mut event, Role::Ftaa, "NOT_ARRIVED"), Err(NOT_DELEGATE));
+        assert_eq!(tag(&mut event, Role::FieldSupervisor, "NOT_ARRIVED"), Err(DENIED));
         apply(&mut event, Role::Fta, "station_issue", "issue", json!({
             "field":"f1","attempt":"m1","station":0,"category":"CSA","text":"Sin conexión",
         })).unwrap();
-        tag(&mut event, Role::Fta, "NOT_ARRIVED", None).unwrap();
-        tag(&mut event, Role::Fta, "WRONG_STATION", Some("BLUE 1")).unwrap();
+        tag(&mut event, Role::Fta, "NOT_ARRIVED").unwrap();
+        // Gone in v0.2.0: FTC assigns the ALLIANCE AREA, not a place inside it.
+        assert_eq!(tag(&mut event, Role::Fta, "WRONG_STATION"), Err(BAD));
         let ctx = context("2026-11-28T00:01:40.501Z");
         let station = |event: &Event| event.view(Role::Viewer, &ctx)["fields"][0]["current"]["stations"][0].clone();
         let entry = station(&event);
         assert_eq!(entry["status"], "NOT_ARRIVED");
-        assert_eq!(entry["move_to"], "BLUE 1");
         assert!(entry["alerts"].as_array().unwrap().contains(&json!("NOT_ARRIVED_LONG")));
-        assert!(entry["alerts"].as_array().unwrap().contains(&json!("WRONG_STATION")));
         apply(&mut event, Role::Fta, "station_bypass", "bypass", json!({
             "field":"f1","attempt":"m1","station":0,"on":true,
         })).unwrap();
         assert_eq!(station(&event)["status"], "NO_PARTICIPA");
-        tag(&mut event, Role::Fta, "ARRIVED", None).unwrap();
-        tag(&mut event, Role::Fta, "CLEAR_WRONG", None).unwrap();
+        tag(&mut event, Role::Fta, "ARRIVED").unwrap();
         assert!(station(&event)["not_arrived_since"].is_null());
-        assert!(station(&event)["move_to"].is_null());
+        // An event saved by an older version with a destination still opens.
+        let mut saved = serde_json::to_value(&event).unwrap();
+        let old = &mut saved["fields"][0]["attempts"][0]["stations"][0];
+        assert!(old.is_object());
+        old["move_to"] = json!("BLUE 1");
+        let opened: Event = serde_json::from_value(saved).unwrap();
+        assert!(station(&opened)["move_to"].is_null());
     }
 
     #[test]
@@ -2518,6 +3320,62 @@ mod tests {
         assert!(event.fields[0].timeline.last().unwrap().text.contains("OVERRIDE"));
         // Taking back a FIELD the FTA side already has is a conflict, not a silent no-op.
         assert_eq!(own(&mut event, Role::Fta, "t2", "TAKE_BACK"), Err(CONFLICT));
+    }
+
+    /// Q1 handed off and in play, with Q2 already loaded: what FTC Live does seconds after a START.
+    fn hr_plays_q1_with_q2_loaded() -> Event {
+        let mut event = source_match_event();
+        load_match(&mut event, "Q1", "70101");
+        let q1 = event.fields[0].attempts[0].id.clone();
+        apply(&mut event, Role::Fta, "ownership", "h1", json!({"field":"f1","attempt":q1,"action":"HANDOFF"})).unwrap();
+        apply(&mut event, Role::Hr, "match_start", "s1", json!({"field":"f1"})).unwrap();
+        load_match(&mut event, "Q2", "70105");
+        event
+    }
+
+    #[test]
+    fn the_hr_ends_the_match_in_play_even_with_the_next_one_loaded() {
+        // Field lesson (19-dic): 21 of 33 «MATCH terminado» came with the next MATCH already loaded.
+        for (kind, data) in [
+            ("ownership", json!({"field":"f1","action":"ROBOTS_RELEASED"})),
+            ("match_end", json!({"field":"f1"})),
+        ] {
+            let mut event = hr_plays_q1_with_q2_loaded();
+            let q2 = serde_json::to_value(&event.fields[0].attempts[1]).unwrap();
+            apply(&mut event, Role::Hr, kind, "r1", data).unwrap();
+            let attempts = &event.fields[0].attempts;
+            assert_eq!(attempts[0].match_ended_at.as_deref(), Some(AT), "{kind}: Q1 was in play");
+            assert_eq!(serde_json::to_value(&attempts[1]).unwrap(), q2, "{kind}: Q2 has not been played");
+        }
+    }
+
+    #[test]
+    fn the_hr_never_ends_a_match_older_than_the_handed_off_one() {
+        // P1 stayed open (its POST was lost); Q1 is over and Q2 is loaded: nothing left to end.
+        let mut event = source_match_event();
+        load_match(&mut event, "P1", "70109");
+        set_match_state(&mut event, "P1", "STARTED").unwrap();
+        load_match(&mut event, "Q1", "70101");
+        let q1 = event.fields[0].attempts[1].id.clone();
+        apply(&mut event, Role::Fta, "ownership", "h1", json!({"field":"f1","attempt":q1,"action":"HANDOFF"})).unwrap();
+        set_match_state(&mut event, "Q1", "STARTED").unwrap();
+        load_match(&mut event, "Q2", "70105");
+        set_match_state(&mut event, "Q1", "POSTED").unwrap();
+        let before = serde_json::to_value(&event.fields[0].attempts).unwrap();
+        apply(&mut event, Role::Hr, "ownership", "r1", json!({"field":"f1","action":"ROBOTS_RELEASED"})).unwrap();
+        assert!(event.fields[0].owner == Owner::Fta);
+        assert_eq!(serde_json::to_value(&event.fields[0].attempts).unwrap(), before);
+    }
+
+    #[test]
+    fn the_hr_ends_the_newer_match_when_the_handed_off_one_stayed_open() {
+        // Q1 never got its end and Q2 started without a handoff in the app: the HR means Q2.
+        let mut event = hr_plays_q1_with_q2_loaded();
+        set_match_state(&mut event, "Q2", "STARTED").unwrap();
+        event.fields[0].attempts[1].match_started_at = Some(AT.into());
+        apply(&mut event, Role::Hr, "ownership", "r1", json!({"field":"f1","action":"ROBOTS_RELEASED"})).unwrap();
+        assert_eq!(event.fields[0].attempts[1].match_ended_at.as_deref(), Some(AT));
+        assert!(event.fields[0].attempts[0].in_match());
     }
 
     #[test]
@@ -2764,8 +3622,9 @@ mod tests {
             "field":"f1","attempt":"m4","action":"HANDOFF",
         })).unwrap();
         let late = context("2026-11-28T00:06:00.000Z");
+        assert_eq!(event.view(Role::Fta, &late)["fields"][0]["alerts"], json!(["CYCLE_LONG","HR_LONG"]));
         let field = event.view(Role::FieldSupervisor, &late)["fields"][0].clone();
-        assert_eq!(field["alerts"], json!(["CYCLE_LONG","HR_LONG"]));
+        assert_eq!(field["alerts"], json!([]), "the pace is only for the FTA");
         assert!(field.get("metrics").is_none() && field.get("timeline").is_none());
     }
 
@@ -2992,7 +3851,7 @@ mod tests {
     fn status_precedence_and_ownership_banners() {
         let mut event = event_with_attempt();
         let ctx = ViewContext {
-            mode: "DEMO".into(), external: json!({}), external_revision: 0, uninspected: vec![], now: AT.into(), schedule: vec![],
+            mode: "DEMO".into(), external: json!({}), external_revision: 0, uninspected: vec![], now: AT.into(), schedule: vec![], ftclive_since: None,
         };
         let view = |event: &Event| event.view(Role::Fta, &ctx)["fields"][0].clone();
         let entry = view(&event);
@@ -3042,6 +3901,57 @@ mod tests {
             "field":"f1","action":"REQUEST_RETURN"
         })).unwrap();
         assert_eq!(view(&event)["banner"], "RETURN_REQ");
+    }
+
+    #[test]
+    fn a_match_already_played_is_not_ready_for_handoff() {
+        let mut event = source_match_event();
+        load_match(&mut event, "Q1", "70101");
+        let banner = |event: &Event| event.view(Role::Fta, &context(AT))["fields"][0]["banner"].clone();
+        let attempt = event.fields[0].attempts.last().unwrap().id.clone();
+        for station in 0..4 {
+            apply(&mut event, Role::Fta, "readiness", &format!("ready{station}"), json!({
+                "field":"f1", "attempt":attempt, "station":station, "status":"CHECK_OK"
+            })).unwrap();
+        }
+        apply(&mut event, Role::Fta, "field_reset", "reset", json!({"field":"f1","attempt":attempt,"state":"OK"})).unwrap();
+        for action in ["CONFIRM_FTA", "HANDOFF"] {
+            if action == "HANDOFF" { assert_eq!(banner(&event), "LISTO_PARA_HANDOFF"); }
+            apply(&mut event, Role::Fta, "ownership", action, json!({"field":"f1","attempt":attempt,"action":action})).unwrap();
+        }
+        set_match_state(&mut event, "Q1", "STARTED").unwrap();
+        apply(&mut event, Role::Hr, "ownership", "free", json!({"field":"f1","action":"ROBOTS_RELEASED"})).unwrap();
+        for state in ["COMMITTED", "POSTED"] {
+            assert_eq!(banner(&event), "FTA_OWNS", "before {state}");
+            set_match_state(&mut event, "Q1", state).unwrap();
+        }
+        assert_eq!(banner(&event), "FTA_OWNS");
+        load_match(&mut event, "Q1", "70101");
+        assert_eq!(banner(&event), "LISTO_PARA_HANDOFF", "a replay is handed off again");
+    }
+
+    #[test]
+    fn a_match_by_hand_is_over_when_the_robots_are_released() {
+        let mut event = event_with_attempt();
+        let banner = |event: &Event| event.view(Role::Fta, &context(AT))["fields"][0]["banner"].clone();
+        for station in 0..3 {
+            apply(&mut event, Role::Fta, "readiness", &format!("ready{station}"), json!({
+                "field":"f1", "attempt":"m1", "station":station, "status":"CHECK_OK"
+            })).unwrap();
+        }
+        apply(&mut event, Role::Fta, "field_reset", "reset", json!({"field":"f1","attempt":"m1","state":"OK"})).unwrap();
+        let own = |event: &mut Event, action: &str| {
+            apply(event, Role::Fta, "ownership", action, json!({"field":"f1","attempt":"m1","action":action})).unwrap();
+        };
+        own(&mut event, "CONFIRM_FTA");
+        assert_eq!(banner(&event), "LISTO_PARA_HANDOFF");
+        own(&mut event, "HANDOFF");
+        own(&mut event, "ROBOTS_RELEASED");
+        assert_eq!(banner(&event), "FTA_OWNS");
+        // Released by mistake before the START: a second handoff and its return make it ready again.
+        own(&mut event, "HANDOFF");
+        own(&mut event, "TAKE_BACK");
+        assert_eq!(banner(&event), "LISTO_PARA_HANDOFF");
     }
 
     #[test]
@@ -3135,7 +4045,7 @@ mod tests {
         }
 
         let ctx = ViewContext {
-            mode: "DEMO".into(), external: json!({}), external_revision: 0, uninspected: vec![], now: AT.into(), schedule: vec![],
+            mode: "DEMO".into(), external: json!({}), external_revision: 0, uninspected: vec![], now: AT.into(), schedule: vec![], ftclive_since: None,
         };
         let viewer = event.view(Role::Viewer, &ctx);
         let field = &viewer["fields"][0];
@@ -3182,7 +4092,7 @@ mod tests {
         })).unwrap();
         apply(&mut event, Role::Ftaa, "resolve", "resolve", json!({"field":"f1","issue":"issue"})).unwrap();
         let ctx = ViewContext {
-            mode: "DEMO".into(), external: json!({}), external_revision: 0, uninspected: vec![], now: AT.into(), schedule: vec![],
+            mode: "DEMO".into(), external: json!({}), external_revision: 0, uninspected: vec![], now: AT.into(), schedule: vec![], ftclive_since: None,
         };
         assert_eq!(event.view(Role::Fta, &ctx)["fields"][0]["current"]["stations"][0]["status"], "PENDING");
     }
@@ -3203,7 +4113,7 @@ mod tests {
         apply(&mut event, Role::Fta, "scratch", "untagged", json!({"text":"Sin equipo"})).unwrap();
         let mut ctx = ViewContext {
             mode: "DEMO".into(), external: json!({"nexus":{"state":"OK"}}), external_revision: 1,
-            uninspected: vec!["009".into()], now: "2026-11-28T00:01:40.500Z".into(), schedule: vec![],
+            uninspected: vec!["009".into()], now: "2026-11-28T00:01:40.500Z".into(), schedule: vec![], ftclive_since: None,
         };
         let view = |ctx: &ViewContext| event.view(Role::Fta, ctx)["fields"][1]["current"]["stations"].clone();
         assert_eq!(view(&ctx)[0]["alerts"], json!([]));

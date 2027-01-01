@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; img-src 'self' blob:; connect-src 'self'; frame-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<title>FTC FieldOps · DEMO</title>
+<link rel="icon" href="./app/icons/icon-192.png">
+<link rel="stylesheet" href="./app/style.css">
+<link rel="stylesheet" href="./demo.css">
+<script defer src="./demo.js"></script>
+</head>
+<body>
+<header class="demo-header">
+  <div class="demo-inner">
+    <div class="demo-lead">
+      <div>
+        <div class="demo-title"><h1>FTC FieldOps</h1><strong>DEMO</strong></div>
+        <p data-copy="intro">Try a FIELD handoff in a simulated event.</p>
+      </div>
+      <div class="demo-controls">
+        <button id="restart" type="button" data-copy="restart" disabled>Start over</button>
+        <div class="language-toggle" role="group" aria-label="Language">
+          <button type="button" lang="es" data-lang="es" aria-pressed="false">ES</button>
+          <span aria-hidden="true">|</span>
+          <button type="button" lang="en" data-lang="en" aria-pressed="true">EN</button>
+        </div>
+      </div>
+    </div>
+    <div class="demo-hint">
+      <p id="hint" role="status">Loading the demo…</p>
+      <p class="demo-timing" data-copy="timing">45-second MATCHES · about 2 minutes per cycle</p>
+    </div>
+    <nav class="demo-roles" aria-label="Roles">
+      <button type="button" data-select="FTAA" aria-pressed="true">FTAA</button>
+      <button type="button" data-select="HR" aria-pressed="false">Head Referee</button>
+      <button type="button" data-select="FTA" aria-pressed="false">FTA</button>
+    </nav>
+  </div>
+</header>
+<main class="demo-inner demo-frames" data-active="FTAA">
+  <section data-screen="FTAA">
+    <h2>FTAA</h2>
+    <iframe title="FTAA" data-role="FTAA"></iframe>
+  </section>
+  <section data-screen="FTA">
+    <h2>FTA</h2>
+    <iframe title="FTA" data-role="FTA"></iframe>
+  </section>
+  <section data-screen="HR">
+    <h2>Head Referee</h2>
+    <iframe title="Head Referee" data-role="HR"></iframe>
+  </section>
+</main>
+<footer class="demo-inner demo-footer">
+  <nav>
+    <a href="https://github.com/joaquinrog/ftc-fieldops" data-copy="repo" target="_blank" rel="noopener noreferrer">Repository</a>
+    <a id="event-guide" href="https://github.com/joaquinrog/ftc-fieldops#use-it-at-your-event" data-copy="guide" target="_blank" rel="noopener noreferrer">Use it at your event</a>
+    <a href="https://github.com/joaquinrog/ftc-fieldops/issues/new?template=event_report.yml" data-copy="feedback" target="_blank" rel="noopener noreferrer">Send feedback</a>
+  </nav>
+  <p lang="en">FIRST®, FIRST® Tech Challenge, and FTC® are registered trademarks of FIRST® (www.firstinspires.org) which is not overseeing, involved with, or responsible for this activity, product, or service.</p>
+</footer>
+</body>
+</html>

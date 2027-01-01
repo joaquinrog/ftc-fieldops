@@ -12,7 +12,7 @@ from server_strings import ROOT, server_strings  # noqa: E402
 SCRIPT = r"""
 const fs = require('fs'), vm = require('vm');
 const ctx = { location: { href: 'http://x/', search: '' }, document: { documentElement: {} },
-              localStorage: { getItem() { return null; }, setItem() {} }, URL, URLSearchParams };
+              localStorage: { getItem() { return null; }, setItem() {} }, navigator: { language: 'es-MX' }, URL, URLSearchParams };
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync(process.argv[1], 'utf8') + ';this.out = { st, serverMessages, t, messages };', ctx);
 const texts = JSON.parse(fs.readFileSync(0, 'utf8'));
@@ -21,6 +21,7 @@ console.log(JSON.stringify({
   missing: texts.filter(s => !Object.hasOwn(serverMessages, s)),
   stale: Object.keys(serverMessages).filter(s => !texts.includes(s)),
   spanish_kept: texts.filter(s => st(s, 'es') !== s),
+  with_value: [st('sources.json está mal escrito en la línea 12.', 'en'), st('Falta «event_key» en sources.json.', 'en')],
   unknown_passthrough: st('nota libre del FTA', 'en') === 'nota libre del FTA',
   missing_key_safe: ctx.out.t('noSuchKey', {}, 'en') === 'noSuchKey',
   ui_keys_missing: [...new Set([...fs.readFileSync(process.argv[2], 'utf8')
@@ -41,6 +42,7 @@ def main():
     assert not result["missing"], f"server texts without English: {result['missing']}"
     assert not result["stale"], f"translations for texts the server no longer sends: {result['stale']}"
     assert not result["spanish_kept"], result["spanish_kept"]
+    assert result["with_value"] == ["sources.json has a mistake on line 12.", "«event_key» is missing in sources.json."], result["with_value"]
     assert result["unknown_passthrough"]
     assert result["missing_key_safe"], "t() must not throw on an unknown key"
     assert not result["ui_keys_missing"], f"t() keys used in app.js but missing: {result['ui_keys_missing']}"

@@ -1,6 +1,9 @@
+mod cycle;
 mod domain;
 mod store;
 mod sources;
+mod simulate;
+mod try_demo;
 
 use std::{net::{IpAddr, Ipv4Addr}, path::PathBuf, sync::{Arc, Mutex}};
 use axum::{
@@ -28,6 +31,7 @@ struct App {
     host: String,
     sources: sources::SourcesHandle,
     external: Arc<Mutex<ExternalUpdates>>,
+    touches: Option<try_demo::Touches>,
     /// Bumped whenever the event or an external source changes: wakes waiting polls at once.
     changes: Arc<tokio::sync::watch::Sender<u64>>,
 }
@@ -86,45 +90,46 @@ impl ExternalUpdates {
 
 async fn consume_sources(
     mut rx: mpsc::Receiver<SourceEvent>, store: Arc<Mutex<Store>>, external: Arc<Mutex<ExternalUpdates>>,
-    changes: Arc<tokio::sync::watch::Sender<u64>>,
+    changes: Arc<tokio::sync::watch::Sender<u64>>, applied: Option<mpsc::Sender<Result<(), Failure>>>,
 ) {
     while let Some(event) = rx.recv().await {
         let _announce = Announce(&changes);
-        match event {
-            SourceEvent::MatchLoad { field: Some(number), label, teams } => {
-                apply_source_match(&store, number, "attempt", json!({
-                    "label":label,"teams":teams,"source":"FTC_LIVE",
-                })).await;
+        let in_play = matches!(event, SourceEvent::MatchInPlay { .. });
+        // The plan of each MATCH is stored with it: the report needs it after the event.
+        let planned = |label: &str| external.lock().ok()
+            .and_then(|external| domain::planned_start(&external.schedule, label).map(|(ms, _)| ms));
+        let result = match event {
+            SourceEvent::MatchLoad { field, label, teams } | SourceEvent::MatchInPlay { field, label, teams } => {
+                apply_source_match(&store, field, "attempt", json!({
+                    "label":label,"teams":teams,"source":"FTC_LIVE","in_play":in_play,
+                    "scheduled_ms":planned(&label),
+                }), applied.is_none()).await
             }
-            SourceEvent::MatchState { field: Some(number), label, state, at_ms } => {
-                apply_source_match(&store, number, "match_state", json!({
-                    "label":label,"state":state,"at_ms":at_ms,
-                })).await;
+            SourceEvent::MatchChoice { field, matches } => {
+                if let Some((label, teams)) = matches.last() {
+                    let choices: Vec<_> = matches.iter().map(|(label, teams)| json!({"label":label,"teams":teams})).collect();
+                    apply_source_match(&store, field, "attempt", json!({
+                        "label":label,"teams":teams,"source":"FTC_LIVE","choices":choices,
+                        "scheduled_ms":planned(label),
+                    }), applied.is_none()).await
+                } else { Ok(()) }
             }
-            // Finals arrive with field 0: the FIELD chosen in Ajustes (FIELD 1 by default).
-            SourceEvent::MatchLoad { field: None, label, teams } => {
-                if let Some(number) = unassigned_field(&store).await {
-                    apply_source_match(&store, number, "attempt", json!({
-                        "label":label,"teams":teams,"source":"FTC_LIVE",
-                    })).await;
-                }
-            }
-            SourceEvent::MatchState { field: None, label, state, at_ms } => {
-                if let Some(number) = unassigned_field(&store).await {
-                    apply_source_match(&store, number, "match_state", json!({
-                        "label":label,"state":state,"at_ms":at_ms,
-                    })).await;
-                }
+            SourceEvent::MatchState { field, label, state, at_ms } => {
+                apply_source_match(&store, field, "match_state", json!({
+                    "label":label,"state":state,"at_ms":at_ms,"scheduled_ms":planned(&label),
+                }), applied.is_none()).await
             }
             SourceEvent::Queue { now_queuing, on_deck } => {
                 if let Ok(mut external) = external.lock() {
                     external.set_queue(now_queuing, on_deck);
                 }
+                Ok(())
             }
             SourceEvent::Inspection { uninspected } => {
                 if let Ok(mut external) = external.lock() {
                     external.set_inspection(uninspected);
                 }
+                Ok(())
             }
             SourceEvent::Schedule { matches, source } => {
                 let matches = matches.into_iter()
@@ -133,40 +138,44 @@ async fn consume_sources(
                 if let Ok(mut external) = external.lock() {
                     external.set_schedule(&source, matches);
                 }
+                Ok(())
             }
-        }
+        };
+        if let Some(applied) = &applied { let _ = applied.send(result).await; }
     }
 }
 
-async fn unassigned_field(store: &Arc<Mutex<Store>>) -> Option<u32> {
-    let store = Arc::clone(store);
-    tokio::task::spawn_blocking(move || store.lock().ok()?.field_for_unassigned().ok().flatten())
-        .await.ok().flatten()
-}
-
+/// `number`: FTC Live FIELD. Finals arrive with field 0 (`None`): they go to the FIELD chosen in
+/// Ajustes (FIELD 1 by default).
 async fn apply_source_match(
-    store: &Arc<Mutex<Store>>, number: u32, kind: &'static str, mut data: Value,
-) {
+    store: &Arc<Mutex<Store>>, number: Option<u32>, kind: &'static str, mut data: Value, log: bool,
+) -> Result<(), Failure> {
     let store = Arc::clone(store);
     let result = tokio::task::spawn_blocking(move || -> Result<(), Failure> {
         let mut store = store.lock().map_err(|_| INTERNAL)?;
+        let number = match number {
+            Some(number) => Some(number),
+            None => store.field_for_unassigned().ok().flatten(),
+        };
+        let Some(number) = number else { return Ok(()) };
         if let Some((event, field)) = store.source_target(number)? {
             data["field"] = json!(field);
             let match_state = (kind == "match_state")
                 .then(|| (data["label"].clone(), data["state"].clone()));
             let applied = store.system_action(&event, kind, data);
-            if let (Err((409, _)), Some((label, state))) = (&applied, match_state) {
-                eprintln!("FTC Live descartó estado de MATCH {label}: {state}");
+            if log && let (Err((409, _)), Some((label, state))) = (&applied, match_state) {
+                eprintln!("Ignored a late FTC Live state / Estado atrasado de FTC Live descartado: MATCH {label}: {state}");
             }
             // Playoffs: place the next bracket MATCH on any FIELD that finished (409 = nothing to do).
             let _ = store.system_action(&event, "playoff_plan", json!({}));
             applied?;
         }
         Ok(())
-    }).await;
-    if !matches!(result, Ok(Ok(()) | Err((409, _)))) {
-        eprintln!("No se pudo aplicar una actualización de FTC Live");
+    }).await.unwrap_or(Err(INTERNAL));
+    if log && !matches!(result, Ok(()) | Err((409, _))) {
+        eprintln!("Could not apply an FTC Live update / No se pudo aplicar una actualización de FTC Live");
     }
+    result
 }
 
 /// Fingerprint of the web UI embedded in this binary. Clients that loaded another one
@@ -271,7 +280,12 @@ async fn guard(State(app): State<App>, req: Request, next: Next) -> Response {
 }
 
 async fn session(State(app): State<App>, headers: HeaderMap) -> Api {
-    app.query(headers, |store, actor, _| Ok(json!({"actor":actor.id,"name":actor.name,"role":actor.role,"mode":store.mode}))).await
+    let simulated = app.touches.is_some();
+    app.query(headers, move |store, actor, _| {
+        let mut session = json!({"actor":actor.id,"name":actor.name,"role":actor.role,"mode":store.mode});
+        if simulated { session["simulated"] = json!(true); }
+        Ok(session)
+    }).await
 }
 
 async fn list(State(app): State<App>, headers: HeaderMap) -> Api {
@@ -325,6 +339,7 @@ async fn event(
 
 async fn event_once(app: App, id: String, since: Option<String>, headers: HeaderMap) -> Result<Option<Value>, ApiError> {
     let sources = app.sources.clone();
+    let ftclive_since = sources.ftclive_since();
     let external = Arc::clone(&app.external);
     app.authorized(headers, move |store, actor, _| {
         if actor.event.as_ref().is_some_and(|scope| scope != &id) { return Err(DENIED); }
@@ -342,9 +357,24 @@ async fn event_once(app: App, id: String, since: Option<String>, headers: Header
         };
         let ctx = ViewContext {
             mode: store.mode.clone(), external: status, external_revision, uninspected,
-            now: store.now()?, schedule,
+            now: store.now()?, schedule, ftclive_since,
         };
         Ok(Some(event.view(actor.role, &ctx)))
+    }).await
+}
+
+/// Pace of the cycle, only for the FTA: whoever watches a FIELD monitor or a tablet never gets it.
+async fn cycle(State(app): State<App>, Path(id): Path<String>, headers: HeaderMap) -> Api {
+    let ftclive_since = app.sources.ftclive_since();
+    let external = Arc::clone(&app.external);
+    app.query(headers, move |store, actor, _| {
+        if actor.role != Role::Fta { return Err(DENIED); }
+        let schedule = external.lock().map_err(|_| INTERNAL)?.schedule.clone();
+        let ctx = ViewContext {
+            mode: store.mode.clone(), external: json!({}), external_revision: 0, uninspected: vec![],
+            now: store.now()?, schedule, ftclive_since,
+        };
+        Ok(store.event(&id)?.cycle(&ctx))
     }).await
 }
 
@@ -450,7 +480,11 @@ async fn limit_action_body(req: Request, next: Next) -> Response {
 
 async fn action(State(app): State<App>, headers: HeaderMap, Json(action): Json<Action>) -> Api {
     let changes = Arc::clone(&app.changes);
-    let result = app.query(headers, move |store, actor, key| store.action(&actor, key, action)).await;
+    let touches = app.touches.clone();
+    let result = app.query(headers, move |store, actor, key| {
+        if let Some(touches) = touches { touches.mark(actor.role); }
+        store.action(&actor, key, action)
+    }).await;
     if result.is_ok() { changes.send_modify(|n| *n += 1); }
     result
 }
@@ -486,6 +520,7 @@ async fn profiles(State(app): State<App>, headers: HeaderMap) -> Api {
 }
 
 const USAGE: &str = "Usage / Uso:
+  fieldops try [PORT]                      simulated event / evento simulado
   fieldops DIR PORT demo|real [ORIGIN]    start the server / arranca el servidor
   fieldops backup DIR demo|real DEST      verified copy of the database / copia verificada
 See README.md (English) or README.es.md (español).";
@@ -507,8 +542,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         check_mode(mode)?;
         let store = Store::open(&PathBuf::from(dir), mode)?;
         store.backup_to(std::path::Path::new(destination))?;
-        println!("Respaldo verificado");
+        println!("Backup verified / Respaldo verificado");
         return Ok(());
+    }
+    if args[0] == "try" {
+        let port = match args.as_slice() {
+            [_] => None,
+            [_, port] => Some(port.parse::<u16>().ok().filter(|port| *port > 0).unwrap_or_else(|| usage())),
+            _ => usage(),
+        };
+        return try_demo::run(port).await;
     }
     if !(3..=4).contains(&args.len()) { usage() }
     let dir = PathBuf::from(&args[0]);
@@ -522,7 +565,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (tx, rx) = mpsc::channel(64);
     let sources = sources::spawn(sources::load_config(&dir.join("sources.json")), tx);
     let changes = Arc::new(tokio::sync::watch::channel(0u64).0);
-    tokio::spawn(consume_sources(rx, Arc::clone(&store), Arc::clone(&external), Arc::clone(&changes)));
+    tokio::spawn(consume_sources(rx, Arc::clone(&store), Arc::clone(&external), Arc::clone(&changes), None));
     tokio::spawn(auto_backups(Arc::clone(&store)));
     let state = App {
         store,
@@ -531,9 +574,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         host,
         sources,
         external,
+        touches: None,
         changes,
     };
-    let app = Router::new()
+    println!("FTC FieldOps · {} · {}", mode.to_uppercase(), state.origin);
+    axum::serve(listener, router(state).into_make_service_with_connect_info::<std::net::SocketAddr>()).with_graceful_shutdown(shutdown_signal()).await?;
+    Ok(())
+}
+
+fn router(state: App) -> Router {
+    Router::new()
         .route("/", get(index))
         .route("/t", get(index))
         .route("/fs", get(index))
@@ -548,6 +598,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/session", get(session))
         .route("/api/v1/events", get(list))
         .route("/api/v1/event/{id}", get(event))
+        .route("/api/v1/cycle/{id}", get(cycle))
         .route("/api/v1/qr/{user}", get(qr))
         .route("/api/v1/bundle/{id}", get(bundle))
         .route("/api/v1/export/{id}", get(export))
@@ -564,10 +615,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .layer(middleware::map_response(ui_build_header))
         // gzip JSON/HTML/JS/CSS (≈7× smaller snapshots on Wi-Fi); images are left alone.
         .layer(tower_http::compression::CompressionLayer::new())
-        .with_state(state.clone());
-    println!("FTC FieldOps · {} · {}", mode.to_uppercase(), state.origin);
-    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).with_graceful_shutdown(shutdown_signal()).await?;
-    Ok(())
+        .with_state(state)
 }
 
 #[cfg(unix)]
@@ -590,13 +638,13 @@ async fn auto_backups(store: Arc<Mutex<Store>>) {
         tick.tick().await;
         let store = Arc::clone(&store);
         let result = tokio::task::spawn_blocking(move || {
-            store.lock().map_err(|_| "store bloqueado".to_string())?
+            store.lock().map_err(|_| "store locked / store bloqueado".to_string())?
                 .auto_backup(48).map_err(|failure| failure.1.to_string())
         }).await;
         match result {
-            Ok(Ok(path)) => println!("Respaldo automático: {}", path.display()),
-            Ok(Err(error)) => eprintln!("Respaldo automático falló: {error}"),
-            Err(error) => eprintln!("Respaldo automático falló: {error}"),
+            Ok(Ok(path)) => println!("Automatic backup / Respaldo automático: {}", path.display()),
+            Ok(Err(error)) => eprintln!("Automatic backup failed / Respaldo automático falló: {error}"),
+            Err(error) => eprintln!("Automatic backup failed / Respaldo automático falló: {error}"),
         }
     }
 }
@@ -609,27 +657,32 @@ fn origin_config(
         let host = format!("{loopback}:{port}");
         return Ok((loopback, host.clone(), format!("http://{host}")));
     };
-    let (scheme, host) = origin.split_once("://").ok_or("Origen inválido")?;
+    let (scheme, host) = origin.split_once("://").ok_or("Invalid origin / Origen inválido")?;
     let authority: axum::http::uri::Authority = host.parse()?;
     if host.contains(['@', '/', '?', '#']) {
-        return Err("Origen inválido".into());
+        return Err("Invalid origin / Origen inválido".into());
     }
     let ip = match scheme {
         "https" => loopback,
         "http" => {
             let ip: IpAddr = authority.host().trim_start_matches('[').trim_end_matches(']').parse()?;
             if authority.port_u16() != Some(port) || ip.to_canonical().is_unspecified() {
-                return Err("El origen HTTP requiere una IP concreta y el puerto de arranque".into());
+                return Err("The HTTP origin needs a specific IP address and the same port / El origen HTTP requiere una IP concreta y el puerto de arranque".into());
             }
             ip
         }
-        _ => return Err("El origen requiere HTTP o HTTPS".into()),
+        _ => return Err("The origin needs HTTP or HTTPS / El origen requiere HTTP o HTTPS".into()),
     };
     Ok((ip, host.into(), origin.into()))
 }
 
+fn valid_event_url(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https")
+        && parsed.has_host() && parsed.username().is_empty() && parsed.password().is_none())
+}
+
 fn check_mode(mode: &str) -> Result<(), Box<dyn std::error::Error>> {
-    if !matches!(mode, "demo" | "real") { return Err("Selecciona demo o real".into()); }
+    if !matches!(mode, "demo" | "real") { return Err("Choose demo or real / Selecciona demo o real".into()); }
     Ok(())
 }
 

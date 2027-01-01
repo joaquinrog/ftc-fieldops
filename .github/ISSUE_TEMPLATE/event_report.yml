@@ -1,0 +1,41 @@
+name: I tried it / Lo probé
+description: Tell us how FieldOps went, in the demo or at an event. / Cuéntanos cómo te fue con FieldOps, en la demo o en un evento.
+title: "I tried it: "
+labels: [feedback]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Two minutes, in English or Spanish. **Please leave out names, team numbers and keys.**
+
+        Dos minutos, en español o inglés. **Por favor no pongas nombres, números de equipo ni llaves.**
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where did you try it? / ¿Dónde lo probaste?
+      options:
+        - Web demo / Demo web
+        - On my laptop / En mi laptop (fieldops try)
+        - At an event / En un evento
+    validations:
+      required: true
+  - type: dropdown
+    id: role
+    attributes:
+      label: Your role at events / Tu rol en los eventos
+      options: [FTA, FTAA, Head Referee, Field Supervisor, CSA, Scorekeeper, Technical Director, Other / Otro]
+    validations:
+      required: true
+  - type: textarea
+    id: helped
+    attributes:
+      label: What helped? / ¿Qué ayudó?
+  - type: textarea
+    id: hindered
+    attributes:
+      label: What got in the way, or what would you change? / ¿Qué estorbó o qué cambiarías?
+  - type: dropdown
+    id: again
+    attributes:
+      label: Would you use it at your next event? / ¿Lo usarías en tu próximo evento?
+      options: ["Yes / Sí", "Maybe / Tal vez", "No"]

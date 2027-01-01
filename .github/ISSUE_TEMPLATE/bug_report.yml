@@ -1,5 +1,5 @@
-name: Bug report
-description: Something in FTC FieldOps does not work as expected.
+name: Bug report / Reportar una falla
+description: Something in FTC FieldOps does not work as expected. / Algo en FTC FieldOps no funciona como debería.
 labels: [bug]
 body:
   - type: markdown
@@ -7,39 +7,42 @@ body:
       value: |
         Thanks for the report. **Do not paste operator keys, QR links, Nexus keys, or real team data.**
         For a security problem, use "Report a vulnerability" in the Security tab instead.
+
+        Gracias por el reporte. **No pegues llaves del operador, enlaces de QR, llaves de Nexus ni datos reales de equipos.**
+        Si es un problema de seguridad, usa "Report a vulnerability" en la pestaña Security.
   - type: input
     id: version
     attributes:
-      label: Version
-      description: The release (for example v0.1.0) or the commit you built.
+      label: Version / Versión
+      description: The release (for example v0.2.0) or the commit you built. / El release (por ejemplo v0.2.0) o el commit que compilaste.
     validations:
       required: true
   - type: dropdown
     id: platform
     attributes:
-      label: Server platform
-      options: [Linux x86_64, Linux arm64, macOS arm64, Windows x86_64, Other]
+      label: Server platform / Sistema del servidor
+      options: [Linux x86_64, Linux arm64, macOS arm64, Windows x86_64, Web demo / Demo web, Other / Otro]
     validations:
       required: true
   - type: input
     id: device
     attributes:
-      label: Device and browser
-      description: For example "iPhone 15, Safari" or "Android, Chrome".
+      label: Device and browser / Aparato y navegador
+      description: For example "iPhone 15, Safari" or "Android, Chrome". / Por ejemplo "iPhone 15, Safari" o "Android, Chrome".
   - type: textarea
     id: what
     attributes:
-      label: What happened, and what did you expect?
+      label: What happened, and what did you expect? / ¿Qué pasó y qué esperabas?
     validations:
       required: true
   - type: textarea
     id: steps
     attributes:
-      label: Steps to reproduce
+      label: Steps to reproduce / Pasos para repetirlo
       placeholder: "1. Role FTAA on /t\n2. …"
   - type: textarea
     id: logs
     attributes:
-      label: Server output
-      description: The lines the server printed around the problem, with keys removed.
+      label: Server output / Salida del servidor
+      description: The lines the server printed around the problem, with keys removed. / Las líneas que imprimió el servidor cerca del problema, sin llaves.
       render: text

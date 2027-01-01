@@ -292,7 +292,7 @@
         "stations": [
           {
             "station": "RED 1",
-            "team": "23456",
+            "team": "70103",
             "items": [
               {
                 "id": "cables",
@@ -324,7 +324,6 @@
             "issue": null,
             "not_arrived": false,
             "not_arrived_since": null,
-            "move_to": null,
             "swapped_from": null,
             "history": [
               {
@@ -341,7 +340,7 @@
           },
           {
             "station": "RED 2",
-            "team": "31415",
+            "team": "70106",
             "items": [
               {
                 "id": "cables",
@@ -375,13 +374,12 @@
             "issue": null,
             "not_arrived": false,
             "not_arrived_since": null,
-            "move_to": null,
             "swapped_from": null,
             "history": []
           },
           {
             "station": "BLUE 1",
-            "team": "27182",
+            "team": "70105",
             "items": [
               {
                 "id": "cables",
@@ -421,13 +419,12 @@
             "issue": null,
             "not_arrived": true,
             "not_arrived_since": "2026-11-28T16:59:45.000Z",
-            "move_to": null,
             "swapped_from": null,
             "history": []
           },
           {
             "station": "BLUE 2",
-            "team": "16180",
+            "team": "70107",
             "items": [
               {
                 "id": "cables",
@@ -465,7 +462,6 @@
             },
             "not_arrived": false,
             "not_arrived_since": null,
-            "move_to": null,
             "swapped_from": null,
             "history": []
           }
@@ -503,14 +499,15 @@
           "at": null
         },
         "match_started_at": null,
-        "match_ended_at": null
+        "match_ended_at": null,
+        "teams_in_at": null
       },
       "issues": [
         {
           "id": "iss_1",
           "attempt": "att_q12",
           "station": 3,
-          "team": "16180",
+          "team": "70107",
           "nexus_ref": null,
           "closed": false,
           "assignee": null,
@@ -538,10 +535,10 @@
       "ftclive_loaded": {
         "label": "Q12",
         "teams": [
-          "23456",
-          "31415",
-          "27182",
-          "16180"
+          "70103",
+          "70106",
+          "70105",
+          "70107"
         ]
       },
       "schedule": {
@@ -683,7 +680,7 @@
         "stations": [
           {
             "station": "RED 1",
-            "team": "11111",
+            "team": "70101",
             "items": [
               {
                 "id": "cables",
@@ -715,13 +712,12 @@
             "issue": null,
             "not_arrived": false,
             "not_arrived_since": null,
-            "move_to": null,
             "swapped_from": null,
             "history": []
           },
           {
             "station": "RED 2",
-            "team": "22222",
+            "team": "70102",
             "items": [
               {
                 "id": "cables",
@@ -753,7 +749,6 @@
             "issue": null,
             "not_arrived": false,
             "not_arrived_since": null,
-            "move_to": null,
             "swapped_from": null,
             "history": []
           },
@@ -791,13 +786,12 @@
             "issue": null,
             "not_arrived": false,
             "not_arrived_since": null,
-            "move_to": null,
             "swapped_from": null,
             "history": []
           },
           {
             "station": "BLUE 2",
-            "team": "44444",
+            "team": "70104",
             "items": [
               {
                 "id": "cables",
@@ -829,7 +823,6 @@
             "issue": null,
             "not_arrived": false,
             "not_arrived_since": null,
-            "move_to": null,
             "swapped_from": null,
             "history": []
           }
@@ -867,7 +860,8 @@
           "at": "2026-11-28T16:54:50.000Z"
         },
         "match_started_at": "2026-11-28T17:00:10.000Z",
-        "match_ended_at": null
+        "match_ended_at": null,
+        "teams_in_at": null
       },
       "issues": [],
       "alerts": [],
@@ -925,7 +919,7 @@
       "at": "2026-11-28T15:10:00.000Z",
       "source": "MANUAL",
       "text": "Q4: desconexión por cable USB del DS flojo",
-      "team": "27182"
+      "team": "70105"
     }
   ],
   "settings": {
