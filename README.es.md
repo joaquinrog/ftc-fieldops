@@ -1,4 +1,4 @@
-# FTC FieldOps
+# <img src="docs/img/logo.svg" width="36" align="absmiddle" alt=""> FTC FieldOps
 
 **El Ready Handoff, en la pantalla de todos.** Cuando las cuatro estaciones están listas, el FTAA da un toque, y el Head Referee y el FTA lo ven. FieldOps es una herramienta no oficial para eventos de *FIRST*® Tech Challenge. Corre en una laptop de tu evento, no en la nube.
 

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" role="img" aria-label="FTC FieldOps">
+  <rect width="400" height="400" rx="72" fill="#000"/>
+  <path d="M78 154V78h76M246 78h76v76M322 246v76h-76M154 322H78v-76" fill="none" stroke="#fff" stroke-width="24"/>
+  <circle cx="200" cy="200" r="34" fill="#ff6a13"/>
+</svg>
